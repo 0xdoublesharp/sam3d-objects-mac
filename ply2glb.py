@@ -11,7 +11,7 @@ Requires splat.ply in <output_folder>. slat.pt is required only when mesh.glb
 does not exist yet or SAM3D_GAME_REBUILD_SOURCE_GLB=1 is set.
 """
 
-import sys, os, time, argparse, gc, shutil, tempfile
+import sys, os, time, argparse, gc, shutil, tempfile, platform
 from types import SimpleNamespace
 import torch
 import numpy as np
@@ -65,6 +65,11 @@ def choose_export_device():
 
 
 def configure_export_threads():
+    # The block size is specific to the tested CPU float32 attention kernel.
+    # Select it only in the export process, leaving image generation alone.
+    if (sys.platform == "darwin" and platform.machine() == "arm64"
+            and torch.__version__.split("+")[0] == "2.12.0"):
+        os.environ.setdefault("SAM3D_CPU_WINDOW_ATTENTION", "blocked")
     for name, setter in (("SAM3D_EXPORT_THREADS", torch.set_num_threads),
                          ("SAM3D_EXPORT_INTEROP_THREADS", torch.set_num_interop_threads)):
         if name in os.environ:

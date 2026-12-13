@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import cv2
@@ -142,13 +143,44 @@ def _gaussian_surface_normals(scales: np.ndarray, rotations: np.ndarray):
     return matrices[np.arange(matrices.shape[0]), :, minor]
 
 
+def _worker_count(workers):
+    limit = int(os.environ.get("COMPUTE_JOBS") or os.cpu_count() or 1)
+    return max(1, min(32, limit, workers if workers > 0 else limit))
+
+
 def _rasterize_uv_surface(
     vertices: np.ndarray,
     faces: np.ndarray,
     uvs: np.ndarray,
     vertex_normals: np.ndarray,
     size: int,
+    workers: int = -1,
 ):
+    backend = os.environ.get("SAM3D_UV_BACKEND", "auto")
+    if backend not in {"auto", "python", "packed"}:
+        raise ValueError("SAM3D_UV_BACKEND must be auto, python or packed")
+    if backend != "python":
+        try:
+            from _sam3d_uv_pack import rasterize
+        except ImportError:
+            if backend == "packed":
+                raise
+        else:
+            # Preserve the reference path for tiled UVs outside the unit square.
+            if size <= 8192 and np.all((uvs >= 0) & (uvs <= 1)):
+                positions, normals, face_ids = rasterize(
+                    np.ascontiguousarray(vertices, dtype=np.float32),
+                    np.ascontiguousarray(faces, dtype=np.int64),
+                    np.ascontiguousarray(uvs, dtype=np.float32),
+                    np.ascontiguousarray(vertex_normals, dtype=np.float32),
+                    size, _worker_count(workers),
+                )
+                covered = np.flatnonzero(face_ids >= 0)
+                normals[covered] = _normalize(normals[covered])
+                return positions, normals, face_ids, covered
+            if backend == "packed":
+                raise ValueError("packed raster requires normalized UVs and size <= 8192")
+
     pixel_count = size * size
     positions = np.zeros((pixel_count, 3), dtype=np.float32)
     normals = np.zeros((pixel_count, 3), dtype=np.float32)
@@ -219,7 +251,7 @@ def bake_gaussian_color_texture(
     uvs = np.asarray(uvs, dtype=np.float32)
     vertex_normals = _normalize(np.asarray(vertex_normals, dtype=np.float32))
     positions, low_normals, face_ids, covered = _rasterize_uv_surface(
-        vertices, faces, uvs, vertex_normals, size
+        vertices, faces, uvs, vertex_normals, size, workers=workers
     )
     if covered.shape[0] == 0:
         raise RuntimeError("Experimental color bake found no covered UV texels")
@@ -245,13 +277,18 @@ def bake_gaussian_color_texture(
     tree = cKDTree(points)
     neighbors = max(4, int(_env_float("SAM3D_EXPERIMENTAL_COLOR_NEIGHBORS", 16)))
     neighbors = min(neighbors, points.shape[0])
-    chunk_size = 100_000
+    # Give each worker its own query and color calculation. Keep aggregate
+    # temporary arrays within the old 100k-neighborhood working set.
+    parallel = os.environ.get("SAM3D_UV_BACKEND") != "python" and len(covered) >= 100_000
+    threads = _worker_count(workers) if parallel else 1
+    chunk_size = min(16_384, 100_000 // threads) if threads > 1 else 100_000
     baked = np.zeros((covered.shape[0], 3), dtype=np.float32)
-    for start in range(0, covered.shape[0], chunk_size):
+
+    def sample(start):
         stop = min(covered.shape[0], start + chunk_size)
         query = positions[covered[start:stop]]
         query_normals = low_normals[covered[start:stop]]
-        distances, indices = tree.query(query, k=neighbors, workers=workers)
+        distances, indices = tree.query(query, k=neighbors, workers=1 if parallel else workers)
         if neighbors == 1:
             distances = distances[:, None]
             indices = indices[:, None]
@@ -268,6 +305,14 @@ def bake_gaussian_color_texture(
         baked[start:stop] = np.einsum(
             "ij,ijk->ik", weights, colors[indices]
         ) / np.maximum(weight_sum[:, None], 1e-8)
+
+    starts = range(0, len(covered), chunk_size)
+    if threads == 1:
+        for start in starts:
+            sample(start)
+    else:
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            list(pool.map(sample, starts))
 
     image = np.zeros((size * size, 3), dtype=np.uint8)
     image[covered] = np.clip(baked * 255.0, 0, 255).astype(np.uint8)

@@ -83,3 +83,22 @@ def test_sliver_collapse_preserves_thin_closed_surface(monkeypatch):
     assert report['watertight'] and report['winding_consistent']
     assert report['boundary_edges']==report['nonmanifold_edges']==0
     assert np.ptp(vertices,axis=0)[1] >= .00097
+
+
+def test_native_face_components_match_reference_order(monkeypatch):
+    import torch
+    from sam3d_objects.model.backbone.tdfy_dit.utils.postprocessing_utils import _face_components
+    pytest.importorskip("_sam3d_uv_pack")
+    # Vertex-only contact, reversed and nonmanifold edges, duplicate faces,
+    # and a late bridge joining two earlier sets.
+    faces = torch.tensor([[1,2,3], [8,9,2], [3,2,4], [2,3,6], [1,2,3],
+                          [4,7,6], [7,6,3], [10,11,12], [12,13,14]])
+    rng = torch.Generator().manual_seed(23)
+    for triangles in (faces, torch.randint(0, 125, (901, 3), generator=rng)):
+        monkeypatch.setenv("SAM3D_UV_BACKEND", "python")
+        expected = _face_components(triangles)
+        monkeypatch.setenv("SAM3D_UV_BACKEND", "packed")
+        actual = _face_components(triangles)
+        assert len(actual) == len(expected)
+        for left, right in zip(actual, expected):
+            assert torch.equal(left, right)

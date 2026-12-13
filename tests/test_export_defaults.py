@@ -89,3 +89,21 @@ def test_protected_detail_profile_is_explicit_and_invalid_profile_rejected(monke
     monkeypatch.setenv('SAM3D_REPAIR_PROFILE','silently-corrupt')
     with pytest.raises(ValueError,match='PROFILE'):
         ply2glb.export_settings()
+
+
+def test_attention_default_is_scoped_to_verified_runtime(monkeypatch):
+    monkeypatch.setattr(ply2glb.os, "environ", dict(ply2glb.os.environ))
+    monkeypatch.delenv("SAM3D_CPU_WINDOW_ATTENTION", raising=False)
+    monkeypatch.setattr(ply2glb.sys, "platform", "darwin")
+    monkeypatch.setattr(ply2glb.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(ply2glb.torch, "__version__", "2.13.0")
+    monkeypatch.delenv("SAM3D_EXPORT_THREADS", raising=False)
+    monkeypatch.delenv("SAM3D_EXPORT_INTEROP_THREADS", raising=False)
+    ply2glb.configure_export_threads()
+    assert "SAM3D_CPU_WINDOW_ATTENTION" not in ply2glb.os.environ
+    monkeypatch.setattr(ply2glb.torch, "__version__", "2.12.0")
+    ply2glb.configure_export_threads()
+    assert ply2glb.os.environ["SAM3D_CPU_WINDOW_ATTENTION"] == "blocked"
+    monkeypatch.setenv("SAM3D_CPU_WINDOW_ATTENTION", "legacy")
+    ply2glb.configure_export_threads()
+    assert ply2glb.os.environ["SAM3D_CPU_WINDOW_ATTENTION"] == "legacy"

@@ -2,6 +2,7 @@
 from typing import *
 import torch
 import math
+import os
 from .. import SparseTensor
 from .. import DEBUG, ATTN
 
@@ -74,6 +75,44 @@ def calc_window_partition(
     seq_batch_indices = seq_batch_indices[mask].tolist()
 
     return fwd_indices, bwd_indices, seq_lens, seq_batch_indices
+
+
+def _cpu_window_attention(q, k, v, lengths):
+    """Omit fully masked CPU attention tiles, retaining the original key offsets.
+
+    The CPU float32 kernel reduces keys in blocks of 512. Splitting exactly at
+    window boundaries instead changes rounding in subsequent mesh layers.
+    Keep the entire key block on either side of a window spanning two tiles.
+    """
+    block = 512
+    n = q.shape[1]
+    if (q.device.type != "cpu" or q.dtype != torch.float32 or torch.is_grad_enabled()
+            or n < 4 * block or q.shape != (1, n, 12, 64)
+            or not lengths or min(lengths) < 1 or max(lengths) > block or sum(lengths) != n
+            or not all(torch.isfinite(x).all() for x in (q, k, v))):
+        return masked_sdpa(q, k, v, lengths, lengths)
+
+    labels = torch.repeat_interleave(torch.arange(len(lengths)), torch.tensor(lengths))
+    ends = torch.tensor(lengths).cumsum(0).tolist()
+    q, k, v = (x.transpose(1, 2) for x in (q, k, v))
+    parts = []
+    first = last = 0
+    # Keep short tails with the last full pair. Tiny calls select a different
+    # attention kernel and can perturb float32 outputs.
+    step = 2 * block
+    for start in range(0, n - step + 1, step):
+        stop = n if n - start < 2 * step else start + step
+        while ends[first] <= start:
+            first += 1
+        while ends[last] < stop:
+            last += 1
+        left = (ends[first - 1] if first else 0) // block * block
+        right = min(n, (ends[last] + block - 1) // block * block)
+        mask = torch.zeros((stop - start, right - left), dtype=q.dtype)
+        mask.masked_fill_(labels[start:stop, None] != labels[None, left:right], -torch.inf)
+        parts.append(sdpa(q[:, :, start:stop], k[:, :, left:right], v[:, :, left:right],
+                          attn_mask=mask))
+    return torch.cat(parts, dim=2).transpose(1, 2)[0]
 
 
 def sparse_windowed_scaled_dot_product_self_attention(
@@ -182,7 +221,10 @@ def sparse_windowed_scaled_dot_product_self_attention(
             q = q.unsqueeze(0)
             k = k.unsqueeze(0)
             v = v.unsqueeze(0)
-            out = masked_sdpa(q, k, v, seq_lens, seq_lens)
+            if os.environ.get("SAM3D_CPU_WINDOW_ATTENTION") == "blocked":
+                out = _cpu_window_attention(q, k, v, seq_lens)
+            else:
+                out = masked_sdpa(q, k, v, seq_lens, seq_lens)
 
     out = out[bwd_indices]  # [T, H, C]
 

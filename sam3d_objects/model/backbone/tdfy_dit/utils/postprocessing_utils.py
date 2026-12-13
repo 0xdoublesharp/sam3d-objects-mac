@@ -269,11 +269,28 @@ def _fill_holes(
     return verts, faces
 
 
+def _face_components(ft):
+    backend = os.environ.get("SAM3D_UV_BACKEND", "auto")
+    if backend != "python" and len(ft):
+        try:
+            from _sam3d_uv_pack import component_labels
+        except ImportError:
+            if backend == "packed":
+                raise
+        else:
+            labels = torch.from_numpy(component_labels(ft.contiguous().numpy()))
+            # Retain utils3d's exact within-component order for VTK decimation.
+            values, indices = torch.sort(labels)
+            counts = torch.unique_consecutive(values, return_counts=True)[1]
+            return torch.split(indices, counts.tolist())
+    return utils3d.torch.compute_connected_components(ft)
+
+
 def _remove_floaters_cpu(vertices, faces, floater_frac, verbose):
     # Drop disconnected debris before decimation can change component topology.
     ft = torch.tensor(faces.astype(np.int64), device="cpu")
     vt = torch.tensor(vertices, device="cpu").float()
-    ccs = utils3d.torch.compute_connected_components(ft)
+    ccs = _face_components(ft)
     if len(ccs) > 1:
         threshold = max(50, int(floater_frac * max(len(cc) for cc in ccs)))
         keep = [cc for cc in ccs if len(cc) >= threshold]

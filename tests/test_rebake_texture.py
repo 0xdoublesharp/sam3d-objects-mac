@@ -319,3 +319,15 @@ def test_dense_accessor_keeps_legal_interleaved_float_layout():
            'bufferViews': [{'buffer': 0, 'byteOffset': 4, 'byteLength': 36, 'byteStride': 16}],
            'accessors': [{'bufferView': 0, 'byteOffset': 4, 'componentType': 5126, 'count': 2, 'type': 'VEC3'}]}
     np.testing.assert_array_equal(tool().accessor_array(doc, bytes(binary), 0), array)
+
+
+def test_packed_parallel_rebake_matches_complete_glb(source, tmp_path, monkeypatch):
+    pytest.importorskip("_sam3d_uv_pack")
+    glb, splat, *_ = source
+    monkeypatch.setenv("COMPUTE_JOBS", "2")
+    for mode in ("python", "packed"):
+        monkeypatch.setenv("SAM3D_UV_BACKEND", mode)
+        tool().rebake(glb, splat, tmp_path / f"{mode}.glb", tmp_path / f"{mode}.png",
+                      texture_size=352, workers=2)
+    for ext in ("glb", "png"):
+        assert (tmp_path / f"python.{ext}").read_bytes() == (tmp_path / f"packed.{ext}").read_bytes()

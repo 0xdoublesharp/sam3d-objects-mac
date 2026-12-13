@@ -31,3 +31,21 @@ Standard SAM exports its Gaussian z-up geometry to GLB y-up by rotation. The reb
 Higher pixel counts sample the same Gaussian appearance more densely. They cannot add appearance detail absent from the splats. Check crops and the model in your viewer before deciding whether the larger atlas is useful. A 2K rebake can be compared to the source embedded atlas to check orientation independently of resolution.
 
 The CLI prints JSON with baker time, total time, output byte counts and peak process RSS. Total time excludes interpreter startup; RSS includes imports and GLB packaging. CPU-worker limits are configuration controls, not proof that a concurrent generation suffered no slowdown.
+
+## Native CPU export
+
+Build with `native/uv-pack/install.sh` from the engine checkout. It uses the
+engine virtual environment, Cargo and the local Rust crate at
+`~/Workspaces/0xdoublesharp/bin-packing/crates/bin-packing` in the standard
+workspace layout. Rebuild after changing the native code or replacing Python.
+
+The default `SAM3D_UV_BACKEND=auto` uses the extension when installed.
+`packed` requires the extension and normalized UVs. `python` selects the
+reference rasterizer, neighborhood loop and face grouping for comparisons.
+The native path finds edge-connected faces before simplification and preserves
+the existing face order. The baker estimates work in 32-row strips and uses
+best-fit decreasing to assign strips to workers. Shared pixels retain the
+last input triangle. The atlas, gutters, normals and image resolution follow
+the existing export settings. The PNG color pass samples disjoint pixel
+ranges with one KD-tree query thread per worker. The worker count is bounded
+by the requested workers, the compute slot when present and a ceiling of 32.

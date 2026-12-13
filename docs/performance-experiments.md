@@ -79,8 +79,11 @@ saved-latent CPU decode timings do not measure end-to-end generation.
 
 ## Experimental paths and timing limits
 
-CPU segmented window attention remains opt-in through
-`SAM3D_CPU_WINDOW_ATTENTION=segmented`; `legacy` remains the default. Full MPS mesh
+On Apple Silicon with the pinned PyTorch 2.12.0 runtime, the mesh export CLI
+uses blocked CPU attention for eligible float32 inference windows. It skips
+fully masked key ranges while preserving the 512-key reduction boundaries.
+Set `SAM3D_CPU_WINDOW_ATTENTION=legacy` to use the original dense mask. Other
+runtimes default to the original path. Full MPS mesh
 upsampling is not enabled by these changes. MPS generation chunk sizing remains
 configurable and model residency is not introduced.
 

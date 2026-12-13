@@ -1,0 +1,18 @@
+[package]
+name = "sam3d-uv-pack"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_sam3d_uv_pack"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bin-packing = { path = "../../../../0xdoublesharp/bin-packing/crates/bin-packing", default-features = false, features = ["one-d"] }
+numpy = "0.27"
+pyo3 = "0.27"
+
+[features]
+default = ["extension"]
+extension = ["pyo3/extension-module"]
