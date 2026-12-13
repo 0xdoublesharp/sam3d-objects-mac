@@ -6,12 +6,12 @@ Streamlined full pipeline:
     1. Ask for one image, multiple views of the same object, or a folder batch.
        Images are treated as raw photos — the background is removed here with
        rembg, so you never need to pre-extract them.
-    2. Ask for an output folder name  (created as  ./outputs/<name>/ )
+    2. Choose a project and asset under projects/
     3. Pick quality
     4. Run the full 3D pipeline immediately  (voxel → gaussian splat)
 
 Writes  extracted.png, optional extracted_view_*.png, splat.ply, slat.pt
-into  outputs/<name>/  or  outputs/<batch>/<image-name>/.
+into a new timestamped generated/ folder under that asset.
 The textured GLB is produced afterwards by ply2glb.py (see  ./run.sh  →  full flow).
 """
 
@@ -286,26 +286,24 @@ def _warn_multi_view_cost(image_views):
         warn("Multiple views compute extra depth/condition embeddings; use 2–4 views on 24 GB Macs.")
 
 
-def get_output_folder(batch_mode=False):
-    """Ask for a name only; the folder is always created under ./outputs/<name>/."""
-    hdr("STEP 2 — OUTPUT NAME")
-    outputs_root = os.path.join(ROOT, "outputs")
-    os.makedirs(outputs_root, exist_ok=True)
+def get_output_folder(batch_mode=False, jobs=()):
+    from workspace_assets import create_run
+    hdr("STEP 2 — PROJECT AND ASSET")
     while True:
-        prompt = "Batch output folder name" if batch_mode else "Output folder name"
-        name = ask(prompt).strip().strip("'\"")
-        # Only a name is allowed — strip any path the user may have pasted.
-        name = os.path.basename(name.rstrip("/"))
-        if not name:
-            err("Please enter a name.")
+        name = ask("Project/asset (e.g. estfor/avatars/rabbit-mage)").strip()
+        try:
+            sources = []
+            for job in jobs:
+                if "paths" in job:
+                    sources.extend(job["paths"])
+                else:
+                    sources.extend(view["path"] for view in job["views"])
+            folder = create_run(name, sources=sources, prompt=os.getenv("SAM3D_PROMPT"))
+        except ValueError as error:
+            err(str(error))
             continue
-        folder = os.path.join(outputs_root, name)
-        os.makedirs(folder, exist_ok=True)
-        if batch_mode:
-            ok(f"Batch root → {folder}")
-        else:
-            ok(f"→ {folder}")
-        return folder
+        ok(f"Output → {folder}")
+        return str(folder)
 
 
 def get_steps():
@@ -645,7 +643,7 @@ def main():
     print(f"{DIM}  Apple Silicon / MPS  ·  rembg + gaussian splat{RST}")
 
     jobs, batch_mode = get_image_jobs()
-    obj_dir = get_output_folder(batch_mode=batch_mode)
+    obj_dir = get_output_folder(batch_mode=batch_mode, jobs=jobs)
     steps = get_steps()
 
     if batch_mode:

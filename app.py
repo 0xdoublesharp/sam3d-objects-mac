@@ -9,6 +9,7 @@ import cv2
 from PIL import Image as PILImage
 
 # ── path setup ───────────────────────────────────────────────────────────────
+from workspace_assets import asset_dir
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "notebook"))
@@ -968,7 +969,7 @@ STATS_PANEL_STATIC = """
 """
 
 CONFIG_PATH = os.path.join(ROOT,"checkpoints","hf","checkpoints","pipeline.yaml")
-DEFAULT_OUT  = os.path.join(ROOT,"outputs")
+DEFAULT_OUT = str(asset_dir(os.environ.get("SAM3D_ASSET", "experiments/interactive")) / "generated")
 
 # ── build app ─────────────────────────────────────────────────────────────────
 def build_app():

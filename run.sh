@@ -21,6 +21,9 @@ fi
 # Disable the MPS memory cap so the pipeline isn't silently killed mid-inference.
 export PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0
 export PYTORCH_ENABLE_MPS_FALLBACK=1
+export HF_HUB_CACHE="${HF_HUB_CACHE:-/Volumes/Scratch/sam-3d/cache/hub}"
+export TORCH_HOME="${TORCH_HOME:-$SCRIPT_DIR/.cache/torch}"
+export MPLCONFIGDIR="${MPLCONFIGDIR:-$SCRIPT_DIR/.cache/matplotlib}"
 
 CKPT_DIR="$SCRIPT_DIR/checkpoints/hf/checkpoints"
 
@@ -123,7 +126,10 @@ fi
 check_models
 
 # --- full flow (default / 'full'): cli -> free memory -> glb -------------------
-MANIFEST="$(mktemp /tmp/sam3d_manifest.XXXXXX)"
+[[ -d /Volumes/Scratch/sam-3d ]] || { echo "Scratch unavailable" >&2; exit 1; }
+export TMPDIR=/Volumes/Scratch/sam-3d/tmp/generation
+mkdir -p "$TMPDIR"
+MANIFEST="$(mktemp "$TMPDIR/sam3d_manifest.XXXXXX")"
 : > "$MANIFEST"
 
 echo "──────────────────────────────────────────────"
@@ -192,6 +198,12 @@ while IFS=$'\t' read -r objdir progress_done progress_total _export_mode _game_t
         SAM3D_PROGRESS_TOTAL="${progress_total:-0}" \
         "$PY" "$SCRIPT_DIR/ply2glb.py" "$objdir"
 done < "$MANIFEST"
+
+# Retain the original exports even when a static refinement needs manual review.
+refiner="$SCRIPT_DIR/../pipeline/refine.py"
+if [[ "${SAM3D_REFINE:-sculta}" == sculta && -f "$refiner" && "$glb_failures" -eq 0 ]]; then
+    "$PY" -B "$refiner" --manifest "$MANIFEST" || echo "  Review the Sculta warnings above. Originals retained." >&2
+fi
 
 rm -f "$MANIFEST"
 if (( glb_failures > 0 )); then
