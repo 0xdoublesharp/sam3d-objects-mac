@@ -335,7 +335,16 @@ class InferencePipeline:
         device="cpu",  # load to CPU first, then move to target device
         store_dtype=None,  # if set, keep the weights in this dtype (halves RAM in fp16)
     ):
-        model = instantiate(config)
+        # Only the single-shot Apple path loads these complete checkpoints
+        # strictly. Partial, training and user-defined model loads are unchanged.
+        if (self._lazy_load_models and torch.device(device).type == "mps"
+                and os.path.basename(ckpt_path) in {"ss_generator.ckpt", "slat_generator.ckpt"}
+                and os.environ.get("SAM3D_FAST_INIT", "1") == "1"):
+            from sam3d_objects.model.checkpoint_init import CheckpointInit
+            with CheckpointInit():
+                model = instantiate(config)
+        else:
+            model = instantiate(config)
 
         if ckpt_path.endswith(".safetensors"):
             state_dict = load_file(ckpt_path, device="cpu")

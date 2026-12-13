@@ -13,6 +13,7 @@ does not exist yet or SAM3D_GAME_REBUILD_SOURCE_GLB=1 is set.
 
 import sys, os, time, argparse, gc, shutil, tempfile, platform
 from types import SimpleNamespace
+from pathlib import Path
 import torch
 import numpy as np
 from PIL import Image as PILImage
@@ -25,6 +26,7 @@ os.environ.setdefault("SPARSE_BACKEND", "native")
 os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 os.environ["LIDRA_SKIP_INIT"] = "true"
+from sam3d_objects import stage_cache
 
 R = "\033[91m"; G = "\033[92m"; Y = "\033[93m"
 C = "\033[96m"; W = "\033[97m"; DIM = "\033[2m"; BOLD = "\033[1m"; RST = "\033[0m"
@@ -191,7 +193,7 @@ def parse_args():
 
 def load_slat(slat_path):
     from sam3d_objects.model.backbone.tdfy_dit.modules import sparse as sp
-    data = torch.load(slat_path, map_location="cpu", weights_only=False)
+    data = torch.load(slat_path, map_location="cpu", weights_only=True)
     slat = sp.SparseTensor(feats=data["feats"], coords=data["coords"])
     return slat
 
@@ -414,6 +416,20 @@ def finish_source_only(folder, source_path, output_name, progress=None, geometry
     hdr('DETAILED EXPORT DONE')
     return report
 
+def _standard_repair(settings):
+    """Capture and custom repair tools replace these hooks before calling main."""
+    if not settings["surface_repair"]:
+        return True
+    if settings["repair_profile"] == "protected-detail":
+        from sam3d_objects import detail_repair as module
+        function = module.repair_with_protected_detail
+    else:
+        from sam3d_objects import surface_repair as module
+        function = module.repair_surface
+    code = getattr(function, "__code__", None)
+    return code is not None and code.co_filename == module.__file__
+
+
 def main():
     print(f"\n{BOLD}{W}  ply2glb  ·  Gaussian splat → Textured GLB{RST}")
     args = parse_args()
@@ -451,6 +467,27 @@ def main():
 
     configure_export_threads()
     render_device = choose_export_device()
+    settings = export_settings()
+    decode_options = {k: v for k, v in os.environ.items() if k.startswith(
+        ("SAM3D_CPU_WINDOW_", "SAM3D_MPS_", "SPARSE_", "ATTN_", "PYTORCH_"))}
+    source_cache = None
+    if (source_only and not rebuild_source_glb and not os.path.lexists(source_glb_path)
+            and settings["texture_mode"] == "gaussian" and stage_cache.enabled()
+            and _standard_repair(settings)):
+        options = decode_options | {k: v for k, v in os.environ.items() if k.startswith(
+            ("SAM3D_EXPERIMENTAL_", "SAM3D_GAUSSIAN_", "SAM3D_CPU_DECODE_",
+             "SAM3D_MESH_", "SAM3D_UV_"))}
+        source_cache = stage_cache.key("source", [str(render_device), texture_size, settings, options],
+                                       Path(slat_path), Path(ply_path))
+        hit = stage_cache.load(source_cache, ("glb", "report"))
+        if hit is not None:
+            ok("Revalidating matching detailed export")
+            with open(source_glb_path, "xb") as file:
+                file.write(hit[0])
+            result = finish_source_only(folder, source_glb_path, out_name)
+            if hit[1].size:
+                Path(folder, "mesh_repair_report.json").write_bytes(hit[1].tobytes())
+            return result
     ok(f"Device: {render_device}")
     ok("Pipeline: detailed mesh.glb/.obj" if source_only else "Pipeline: mesh.glb → mesh.obj → mesh_game.glb/.obj + texture/normal")
     ok(f"Game vertex target: {target_vertices or 'auto (2k-10k)'}")
@@ -476,26 +513,37 @@ def main():
         decode_device, decode_reason = choose_mesh_decode_device(render_device, slat.feats.shape[0])
         ok(f"Mesh decode device: {decode_device} ({decode_reason})")
 
-        hdr("LOADING MESH DECODER")
-        progress("phase", label="Load mesh decoder")
-        step("Loading slat_decoder_mesh (~500 MB)…")
-        t0 = time.time()
-        decoder = load_mesh_decoder(decode_device)
-        progress.advance("Load mesh decoder", 1)
-        ok(f"Mesh decoder ready  ({time.time()-t0:.1f}s)")
+        decode_path = stage_cache.key("decoded", [str(decode_device), decode_options], Path(slat_path))
+        fields = ("vertices", "faces", "vertex_attrs")
+        cached = stage_cache.load(decode_path, fields)
+        if cached is not None:
+            mesh_result = SimpleNamespace(**{k: torch.from_numpy(v) for k, v in zip(fields, cached)})
+            progress.advance("Reuse mesh decode", 3)
+            ok("Reused decoded mesh for matching latent and decoder")
+        else:
+            hdr("LOADING MESH DECODER")
+            progress("phase", label="Load mesh decoder")
+            step("Loading slat_decoder_mesh (~500 MB)…")
+            t0 = time.time()
+            decoder = load_mesh_decoder(decode_device)
+            progress.advance("Load mesh decoder", 1)
+            ok(f"Mesh decoder ready  ({time.time()-t0:.1f}s)")
 
-        hdr("DECODING MESH")
-        progress("phase", label="Decode mesh")
-        step("Running mesh decoder…")
-        t0 = time.time()
-        slat_decode = slat.to(decode_device)
-        with torch.no_grad():
-            mesh_result = decoder(slat_decode)[0]
-        mesh_result = move_mesh_result_to_cpu(mesh_result)
-        progress.advance("Decode mesh", 2)
-        ok(f"Mesh decoded  ({time.time()-t0:.1f}s)  — {mesh_result.vertices.shape[0]:,} verts / {mesh_result.faces.shape[0]:,} faces")
+            hdr("DECODING MESH")
+            progress("phase", label="Decode mesh")
+            step("Running mesh decoder…")
+            t0 = time.time()
+            slat_decode = slat.to(decode_device)
+            with torch.no_grad():
+                mesh_result = decoder(slat_decode)[0]
+            mesh_result = move_mesh_result_to_cpu(mesh_result)
+            progress.advance("Decode mesh", 2)
+            ok(f"Mesh decoded  ({time.time()-t0:.1f}s)  — {mesh_result.vertices.shape[0]:,} verts / {mesh_result.faces.shape[0]:,} faces")
 
-        del decoder, slat, slat_decode
+            del decoder, slat_decode
+            if decode_path is not None and mesh_result.vertex_attrs is not None:
+                stage_cache.store(decode_path, **{k: getattr(mesh_result, k).numpy() for k in fields})
+        del slat
         gc.collect()
         empty_device_cache(decode_device)
         ok("Released mesh decoder memory before loading gaussian splats")
@@ -520,7 +568,6 @@ def main():
     from sam3d_objects.model.backbone.tdfy_dit.utils.postprocessing_utils import to_glb
     import torch as _t
     on_mps = torch.device(render_device).type == "mps"
-    settings = export_settings()
     texture_views = int_env("SAM3D_TEXTURE_VIEWS", 100)
     texture_render_resolution = int_env("SAM3D_TEXTURE_RENDER_RES", 1024)
     game_temp_dir = tempfile.mkdtemp(prefix=".mesh-game-", dir=folder)
@@ -574,6 +621,7 @@ def main():
                 experimental_quad_path=None,
                 experimental_normal_path=None,
                 **settings,
+                cache_repaired_surface=source_cache is not None,
                 repair_report_path=os.path.join(folder, "mesh_repair_report.json"),
                 with_mesh_postprocess=True,
                 with_texture_baking=True,
@@ -592,7 +640,14 @@ def main():
         else:
             ok("Using existing mesh.glb as the high-detail comparison source")
         if source_only:
-            return finish_source_only(folder,source_glb_path,out_name,progress, geometry_certificate=source_geometry_certificate)
+            result = finish_source_only(folder, source_glb_path, out_name, progress,
+                                        geometry_certificate=source_geometry_certificate)
+            if source_cache is not None:
+                report = Path(folder, "mesh_repair_report.json")
+                stage_cache.store(source_cache, glb=np.fromfile(source_glb_path, dtype=np.uint8),
+                                  report=np.fromfile(report, dtype=np.uint8) if report.is_file()
+                                  and settings["surface_repair"] else np.empty(0, dtype=np.uint8))
+            return result
         source_obj, source_mtl, source_texture = export_glb_to_obj_family(source_glb_path, folder, "mesh")
         saved("mesh.obj", source_obj)
         saved("mesh.mtl", source_mtl)

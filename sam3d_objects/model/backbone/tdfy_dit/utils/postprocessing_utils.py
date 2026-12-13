@@ -1129,7 +1129,8 @@ def parametrize_mesh(vertices: np.array, faces: np.array, return_mapping: bool =
         faces (np.array): Faces of the mesh. Shape (F, 3).
     """
 
-    vmapping, indices, uvs = xatlas.parametrize(vertices, faces)
+    from sam3d_objects.stage_cache import uv_layout
+    vmapping, indices, uvs = uv_layout(vertices, faces, xatlas.parametrize)
 
     vertices = vertices[vmapping]
     faces = indices
@@ -1598,6 +1599,7 @@ def to_glb(
     repair_report_path: Optional[str] = None,
     repair_force: Optional[bool] = None,
     repair_profile: Optional[str] = None,
+    cache_repaired_surface: bool = False,
 ) -> trimesh.Trimesh:
     """
     Convert a generated asset to a glb file.
@@ -1661,6 +1663,17 @@ def to_glb(
     experimental_report_stats = None
     experimental_vertex_normals = None
     experimental_pre_uv_normals = None
+
+    # Only the detailed exporter revalidates a restored surface after writing
+    # the GLB. Never issue an in-memory geometry certificate from disk data.
+    repair_key = restored = None
+    if (cache_repaired_surface and repair_enabled and with_mesh_postprocess
+            and not game_remesh and not experimental_retopo):
+        from sam3d_objects import stage_cache
+        import json
+        recipe = (simplify, repair_profile, repair_resolution, repair_closing_radius, repair_force)
+        repair_key = stage_cache.key("repaired", recipe, vertices, faces)
+        restored = stage_cache.load(repair_key, ("vertices", "faces", "report"))
 
     if experimental_retopo:
         from sam3d_objects.experimental_retopo import retopologize, write_quad_obj
@@ -1967,6 +1980,15 @@ def to_glb(
         )
         _emit_progress(progress_callback, "Game remesh", 1)
 
+    elif restored is not None:
+        vertices, faces, report = restored
+        repair_stats = json.loads(report.item())
+        if repair_report_path:
+            with open(repair_report_path, "w") as report_file:
+                report_file.write(report.item())
+        if verbose:
+            tqdm.write("Reused cleaned and repaired geometry for matching repair settings")
+        _emit_progress(progress_callback, "Reuse surface", 2)
     elif with_mesh_postprocess:
         # mesh postprocess
         vertices, faces = postprocess_mesh(
@@ -1989,7 +2011,11 @@ def to_glb(
         from sam3d_objects.surface_repair import topology, geometry_report, validate_repair, RepairRejected
         from sam3d_objects.experimental_retopo import seamless_vertex_normals
         if not game_remesh and not experimental_retopo:
-            vertices, faces = repair_before_fit(vertices, faces)
+            if restored is None:
+                vertices, faces = repair_before_fit(vertices, faces)
+                if repair_key is not None:
+                    stage_cache.store(repair_key, vertices=vertices, faces=faces,
+                                      report=json.dumps(repair_stats, indent=2))
         else:
             # Optimization must retain the closed surface and its own polygon budget.
             requested_faces = experimental_target_faces if experimental_retopo else game_target_faces
@@ -2059,7 +2085,7 @@ def to_glb(
             experimental_pre_uv_normals = export_vertex_normals
 
     source_geometry_certificate = None
-    if repair_stats is not None and not game_remesh and not experimental_retopo:
+    if repair_stats is not None and restored is None and not game_remesh and not experimental_retopo:
         from sam3d_objects.geometry_certificate import from_validated_geometry
         # The known export rotation only permutes/sign-flips axes, without rounding.
         source_geometry_certificate = from_validated_geometry(

@@ -16,6 +16,7 @@ The textured GLB is produced afterwards by ply2glb.py (see  ./run.sh  →  full 
 """
 
 import sys, os, subprocess, time, random, re, argparse, gc
+from pathlib import Path
 import numpy as np
 from PIL import Image as PILImage
 from sam3d_progress import CliProgress
@@ -27,6 +28,8 @@ os.environ.setdefault("SPARSE_BACKEND", "native")
 # Disable MPS memory cap so the pipeline isn't silently killed mid-inference
 os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+os.environ.setdefault("LIDRA_SKIP_INIT", "true")
+from sam3d_objects import stage_cache
 
 # ── colour helpers ────────────────────────────────────────────────────────────
 R    = "\033[91m"; G  = "\033[92m"; Y  = "\033[93m"
@@ -210,10 +213,10 @@ def _extract_masks(image_views):
     return masks
 
 
-def _save_extracted_views(pipeline, image_views, masks, obj_dir):
+def _save_extracted_views(image_views, masks, obj_dir):
     rgba_views = []
     for idx, (view, mask) in enumerate(zip(image_views, masks)):
-        rgba = pipeline.merge_mask_to_rgba(view["rgb"], mask)
+        rgba = np.concatenate((view["rgb"][..., :3], mask.astype(np.uint8)[..., None] * 255), axis=-1)
         rgba_views.append(rgba)
         filename = "extracted.png" if idx == 0 else f"extracted_view_{idx + 1:02d}.png"
         out_path = os.path.join(obj_dir, filename)
@@ -257,8 +260,8 @@ def _run_rembg(image_views):
     return _extract_masks(image_views)
 
 
-def _prepare_views_for_pipeline(pipeline, image_views, masks, obj_dir):
-    rgba_views = _save_extracted_views(pipeline, image_views, masks, obj_dir)
+def _prepare_views_for_pipeline(image_views, masks, obj_dir):
+    rgba_views = _save_extracted_views(image_views, masks, obj_dir)
     _write_view_manifest(image_views, obj_dir)
     _multi_view_note(image_views)
     return rgba_views
@@ -337,6 +340,13 @@ def get_steps():
 
 
 # ── full pipeline ─────────────────────────────────────────────────────────────
+def _record_export(obj_dir, done, total, mode, target, method):
+    manifest = os.environ.get("SAM3D_MANIFEST")
+    if manifest:
+        with open(manifest, "a") as file:
+            file.write(f"{obj_dir}\t{done}\t{total}\t{mode}\t{target}\t{method}\n")
+
+
 def run_pipeline(
     image_views,
     masks,
@@ -345,10 +355,31 @@ def run_pipeline(
     export_mode=DEFAULT_EXPORT_MODE,
     game_target=DEFAULT_GAME_TARGET,
     game_method=DEFAULT_GAME_METHOD,
+    seed=None,
 ):
-    import torch as _t
-
     _validate_views(image_views)
+    if len(image_views) != len(masks):
+        raise ValueError("Each view requires one mask")
+    if seed is None and "SAM3D_SEED" in os.environ:
+        seed = int(os.environ["SAM3D_SEED"])
+    generation = None
+    if seed is not None:
+        generation = stage_cache.generation_key(image_views, masks, seed, steps)
+        cached = stage_cache.load(generation, ("splat", "latent"))
+        if cached is not None:
+            if any(os.path.lexists(Path(obj_dir) / name) for name in ("splat.ply", "slat.pt")):
+                raise FileExistsError("Choose a fresh output directory for reconstruction")
+            _prepare_views_for_pipeline(image_views, masks, obj_dir)
+            for name, data in zip(("splat.ply", "slat.pt"), cached):
+                with (Path(obj_dir) / name).open("xb") as file:
+                    file.write(data)
+            ok(f"Reused reconstruction for matching views, masks, seed {seed} and {steps} steps")
+            units = steps * 2 + 5
+            _record_export(obj_dir, units, units + export_progress_units(export_mode),
+                           export_mode, game_target, game_method)
+            return True
+
+    import torch as _t
 
     hdr("GPU / MEMORY CHECK")
     try:
@@ -371,12 +402,13 @@ def run_pipeline(
     pipeline = Inference(CONFIG, compile=False, low_memory_single_shot=True)
     ok("Pipeline ready")
 
-    seed = random.randint(0, 41)   # capped 0-41: 42 was observed to overflow fp16
+    if seed is None:
+        seed = random.randint(0, 41)   # capped 0-41: 42 was observed to overflow fp16
     ok(f"Using seed {seed}")
 
     hdr("OBJECT")
     _warn_multi_view_cost(image_views)
-    rgba_views = _prepare_views_for_pipeline(pipeline, image_views, masks, obj_dir)
+    rgba_views = _prepare_views_for_pipeline(image_views, masks, obj_dir)
     primary_image = _primary_image_for_run(rgba_views)
     condition_images = _condition_images_for_run(rgba_views)
 
@@ -473,15 +505,14 @@ def run_pipeline(
     ok(f"{gs.get_xyz.shape[0]:,} gaussians")
     if p_slat is not None:
         saved("slat.pt", p_slat)
+        if generation is not None:
+            stage_cache.store(generation, splat=np.fromfile(p_ply, dtype=np.uint8),
+                              latent=np.fromfile(p_slat, dtype=np.uint8))
 
     # If launched via run.sh's full flow, record the obj dir so the wrapper can run
     # the GLB step after this process exits (freeing all CLI memory first).
     if manifest and slat is not None:
-        with open(manifest, "a") as _mf:
-            _mf.write(
-                f"{obj_dir}\t{progress.done}\t{progress.total}\t"
-                f"{export_mode}\t{game_target}\t{game_method}\n"
-            )
+        _record_export(obj_dir, progress.done, progress.total, export_mode, game_target, game_method)
     del pipeline, output, gs
     gc.collect()
     if _t.backends.mps.is_available():

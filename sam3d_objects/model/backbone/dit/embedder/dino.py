@@ -24,6 +24,10 @@ class Dino(torch.nn.Module):
         super().__init__()
         if backbone_kwargs is None:
             backbone_kwargs = {}
+        from sam3d_objects.model.checkpoint_init import constructing_checkpoint_model
+        if constructing_checkpoint_model() and dino_model == "dinov2_vitl14_reg":
+            # The complete SAM condition-embedder state includes the backbone.
+            backbone_kwargs = {**backbone_kwargs, "pretrained": False}
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
