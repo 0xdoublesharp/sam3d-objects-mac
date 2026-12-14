@@ -14,7 +14,8 @@ repair safeguards, and M2 Max timings,
 [README.upstream.md](README.upstream.md) for Meta's original README.
 
 New finished exports use 4K textures; previews can use 2K. See
-[texture rebaking](docs/texture-rebake.md) for saved models.
+[texture rebaking](docs/texture-rebake.md) for saved models and
+[delivery copies](docs/delivery-copies.md) for smaller files with the same content.
 
 `feature/mps-performance` holds generic SAM generation, repair, export, and
 performance improvements. Custom viewers, rigging workflows, third-party model

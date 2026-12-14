@@ -14,7 +14,6 @@ from pathlib import Path
 import resource
 import struct
 import sys
-import tempfile
 import time
 
 import numpy as np
@@ -24,7 +23,10 @@ from scipy.special import expit
 
 
 def read_glb(path):
-    raw = Path(path).read_bytes()
+    return parse_glb(Path(path).read_bytes())
+
+
+def parse_glb(raw):
     if len(raw) < 28:
         raise ValueError('Truncated GLB')
     magic, version, length = struct.unpack_from('<III', raw)
@@ -44,6 +46,15 @@ def read_glb(path):
     if [kind for kind, _ in chunks] != [0x4E4F534A, 0x004E4942]:
         raise ValueError('Expected JSON and one embedded BIN chunk only')
     return json.loads(chunks[0][1]), chunks[1][1]
+
+
+def pack_glb(document, binary):
+    json_bytes = json.dumps(document, separators=(',', ':')).encode('utf-8')
+    json_bytes += b' ' * (-len(json_bytes) % 4)
+    binary = bytes(binary) + b'\0' * (-len(binary) % 4)
+    return (struct.pack('<III', 0x46546C67, 2, 28 + len(json_bytes) + len(binary)) +
+            struct.pack('<II', len(json_bytes), 0x4E4F534A) + json_bytes +
+            struct.pack('<II', len(binary), 0x004E4942) + binary)
 
 
 def _integer(value, name, minimum=0):
@@ -189,9 +200,10 @@ def _splat_inputs(path):
 
 def _atomic_write(path, payload, replace):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    # Not tempfile: its files are private to their owner, and the result keeps that mode.
+    temporary = path.with_name(f'.{path.name}.{os.urandom(8).hex()}')
     try:
-        with os.fdopen(fd, 'wb') as output:
+        with open(temporary, 'xb') as output:
             output.write(payload)
         if replace:
             os.replace(temporary, path)
@@ -245,12 +257,7 @@ def rebake(source_glb, splat_ply, output_glb, output_png, *, texture_size=4096, 
     info['index'] = len(document['textures'])
     document['textures'].append(texture)
     document['buffers'][0]['byteLength'] = len(binary)
-    json_bytes = json.dumps(document, separators=(',', ':')).encode('utf-8')
-    json_bytes += b' ' * (-len(json_bytes) % 4)
-    binary.extend(b'\0' * (-len(binary) % 4))
-    payload = (struct.pack('<III', 0x46546C67, 2, 28 + len(json_bytes) + len(binary)) +
-               struct.pack('<II', len(json_bytes), 0x4E4F534A) + json_bytes +
-               struct.pack('<II', len(binary), 0x004E4942) + binary)
+    payload = pack_glb(document, binary)
     # Neither source is opened for writing. Existing output files require replace.
     _atomic_write(png, png_bytes, replace)
     try:

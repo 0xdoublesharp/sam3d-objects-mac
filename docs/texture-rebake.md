@@ -9,7 +9,7 @@ Existing detailed GLBs are reused by `ply2glb.py`, including their saved texture
 Changing the profile does not rebake a reused source. Use the texture-only tool
 below to create a separate 4K version without decoding or repairing it again.
 
-`tools/rebake_texture.py` samples saved Gaussian colors into the existing GLB UV atlas at a new resolution. It runs on CPU and loads no inference model. Geometry, normals, UVs, skinning, animation, metadata and the complete original binary buffer remain unchanged. The output embeds a newly baked PNG and also writes it separately. Keeping the original buffer means the GLB retains its previous atlas bytes as well.
+`tools/rebake_texture.py` samples saved Gaussian colors into the existing GLB UV atlas at a new resolution. It runs on CPU and loads no inference model. Geometry, normals, UVs, skinning, animation, metadata and the complete original binary buffer remain unchanged. The output embeds a newly baked PNG and also writes it separately. Keeping the original buffer means the GLB retains its previous atlas bytes as well. Use [a delivery copy](delivery-copies.md) to ship it without them.
 
 ```sh
 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 VECLIB_MAXIMUM_THREADS=2 \
