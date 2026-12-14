@@ -51,6 +51,19 @@ more objects through the full pipeline.
 
 The setting is part of the generation cache key.
 
+## Distilled shape sampling (opt-in)
+
+`SAM3D_DISTILLED_SHAPE=1` samples the shape with the four-step distilled mode SAM 3D
+was released with. That is 4 model evaluations instead of 18 at the Low setting. The
+quality setting still controls the detail stage.
+
+It changes the result. Five objects at one seed each passed the strict mesh checks as
+often as the standard setting, four out of five. By eye, one shape was better, one
+was worse and three were about equal. Hidden areas came out differently. That is too
+small a sample to make it the default.
+
+The setting is part of the generation cache key.
+
 ## Folder overlap
 
 The full `./run.sh` folder flow automatically overlaps one fresh generator and

@@ -347,6 +347,13 @@ def _record_export(obj_dir, done, total, mode, target, method):
             file.write(f"{obj_dir}\t{done}\t{total}\t{mode}\t{target}\t{method}\n")
 
 
+def shape_sampling(steps):
+    """Shape steps, and whether to use SAM 3D's released four-step distilled mode."""
+    if os.environ.get("SAM3D_DISTILLED_SHAPE") == "1":
+        return 4, True
+    return steps, False
+
+
 def run_pipeline(
     image_views,
     masks,
@@ -362,6 +369,8 @@ def run_pipeline(
         raise ValueError("Each view requires one mask")
     if seed is None and "SAM3D_SEED" in os.environ:
         seed = int(os.environ["SAM3D_SEED"])
+    shape_steps, distilled_shape = shape_sampling(steps)
+    splat_progress_units = shape_steps + steps + 5
     generation = None
     if seed is not None:
         generation = stage_cache.generation_key(image_views, masks, seed, steps)
@@ -374,8 +383,8 @@ def run_pipeline(
                 with (Path(obj_dir) / name).open("xb") as file:
                     file.write(data)
             ok(f"Reused reconstruction for matching views, masks, seed {seed} and {steps} steps")
-            units = steps * 2 + 5
-            _record_export(obj_dir, units, units + export_progress_units(export_mode),
+            _record_export(obj_dir, splat_progress_units,
+                           splat_progress_units + export_progress_units(export_mode),
                            export_mode, game_target, game_method)
             return True
 
@@ -416,13 +425,13 @@ def run_pipeline(
     # pressure; we detect it and refuse to write a dead splat, but we do NOT retry
     # in-process — the prior attempt's ~15 GB stays allocated and a second run hits a
     # hard Metal allocation crash. Retry by re-running as a fresh process.
-    step(f"Running  (steps={steps}  seed={seed}  {_format_run_view_info(image_views)})…")
+    steps_info = f"{shape_steps} distilled shape + {steps} detail" if distilled_shape else steps
+    step(f"Running  (steps={steps_info}  seed={seed}  {_format_run_view_info(image_views)})…")
     import gc
     gc.collect()
     if _t.backends.mps.is_available():
         _t.mps.empty_cache()
     t0 = time.time()
-    splat_progress_units = steps * 2 + 5
     manifest = os.environ.get("SAM3D_MANIFEST")
     glb_progress_units = export_progress_units(export_mode) if manifest else 0
     progress = CliProgress(total=splat_progress_units + glb_progress_units)
@@ -430,8 +439,9 @@ def run_pipeline(
         output = pipeline._pipeline.run(
             primary_image,
             seed=seed,
-            stage1_inference_steps=steps,
+            stage1_inference_steps=shape_steps,
             stage2_inference_steps=steps,
+            use_stage1_distillation=distilled_shape,
             condition_images=condition_images,
             decode_formats=["gaussian"],   # skip mesh decoder entirely (ply2glb does it)
             # Single-shot run: free each stage's models before the next stage

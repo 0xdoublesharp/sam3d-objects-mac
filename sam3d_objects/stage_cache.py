@@ -137,7 +137,7 @@ def generation_key(views, masks, seed, steps):
         return None
     options = {k: v for k, v in os.environ.items() if k.startswith(
         ("SAM3D_MPS_", "SAM3D_FAST_INIT", "SAM3D_ATTENTION_", "SAM3D_CPU_WINDOW_",
-         "SPARSE_", "ATTN_", "PYTORCH_"))}
+         "SAM3D_DISTILLED_", "SPARSE_", "ATTN_", "PYTORCH_"))}
     return key("generation", [seed, steps, options],
                *(a for view, mask in zip(views, masks) for a in (view["rgb"], mask)))
 
