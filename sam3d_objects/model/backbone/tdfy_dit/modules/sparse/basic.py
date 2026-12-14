@@ -154,7 +154,10 @@ class SparseTensor:
         return torch.Size(shape)
 
     def __cal_layout(self, coords, batch_size):
-        seq_len = torch.bincount(coords[:, 0], minlength=batch_size)
+        # Counted on the CPU. On a Mac's GPU every voxel adds to the same counter, which takes 50 ms
+        # without a pause, and macOS can abort it while the screen is in use. PyTorch carries on
+        # with the wrong count, which damages the model without an error.
+        seq_len = torch.bincount(coords[:, 0].cpu(), minlength=batch_size)
         offset = torch.cumsum(seq_len, dim=0)
         layout = [
             slice((offset[i] - seq_len[i]).item(), offset[i].item())
