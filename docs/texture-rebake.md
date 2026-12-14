@@ -54,6 +54,10 @@ with a compiled grid search, which gives the same colors as the KD-tree used by
 `SAM3D_UV_BACKEND=python`. Compiling takes about a second the first time and is
 cached after that. Without Numba the KD-tree is used instead.
 
+Each pixel takes its color from the point where renderers read it, `(i + 0.5) / size`
+along each UV axis. Earlier versions used `(i + 0.5) / (size - 1)`, which moved colors
+by up to one pixel toward the far edges. Rebake an older atlas to correct it.
+
 Pixels outside the UV charts take the color of the nearest chart pixel. Earlier
 versions blended colors there, so a rebaked atlas differs from an older one
-between the charts but not inside them.
+between the charts as well.

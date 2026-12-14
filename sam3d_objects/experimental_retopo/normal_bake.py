@@ -11,6 +11,8 @@ from scipy.spatial import cKDTree
 import trimesh
 from PIL import Image
 
+PACKED_GRID_LIMIT = 8192  # The largest grid the native UV rasterizer accepts.
+
 
 def _env_float(name: str, default: float) -> float:
     try:
@@ -156,6 +158,7 @@ def _rasterize_uv_surface(
     size: int,
     workers: int = -1,
 ):
+    """Sample the surface at each texel center, (i + 0.5) / size, where renderers read it."""
     backend = os.environ.get("SAM3D_UV_BACKEND", "auto")
     if backend not in {"auto", "python", "packed"}:
         raise ValueError("SAM3D_UV_BACKEND must be auto, python or packed")
@@ -167,14 +170,23 @@ def _rasterize_uv_surface(
                 raise
         else:
             # Preserve the reference path for tiled UVs outside the unit square.
-            if size <= 8192 and np.all((uvs >= 0) & (uvs <= 1)):
+            if size <= PACKED_GRID_LIMIT and np.all((uvs >= 0) & (uvs <= 1)):
+                # The extension scales UVs by its grid size - 1. A spare row and column make
+                # that `size`. At the limit there is no room for them, so stretch the UVs.
+                grid = min(size + 1, PACKED_GRID_LIMIT)
+                scaled = np.minimum(uvs * (size / (grid - 1)), 1)
                 positions, normals, face_ids = rasterize(
                     np.ascontiguousarray(vertices, dtype=np.float32),
                     np.ascontiguousarray(faces, dtype=np.int64),
-                    np.ascontiguousarray(uvs, dtype=np.float32),
+                    np.ascontiguousarray(scaled, dtype=np.float32),
                     np.ascontiguousarray(vertex_normals, dtype=np.float32),
-                    size, _worker_count(workers),
+                    grid, _worker_count(workers),
                 )
+                if grid > size:
+                    inside = np.s_[:size, :size]
+                    positions = positions.reshape(grid, grid, 3)[inside].reshape(-1, 3)
+                    normals = normals.reshape(grid, grid, 3)[inside].reshape(-1, 3)
+                    face_ids = face_ids.reshape(grid, grid)[inside].reshape(-1)
                 covered = np.flatnonzero(face_ids >= 0)
                 normals[covered] = _normalize(normals[covered])
                 return positions, normals, face_ids, covered
@@ -185,7 +197,7 @@ def _rasterize_uv_surface(
     positions = np.zeros((pixel_count, 3), dtype=np.float32)
     normals = np.zeros((pixel_count, 3), dtype=np.float32)
     face_ids = np.full(pixel_count, -1, dtype=np.int32)
-    uv_pixels = np.asarray(uvs, dtype=np.float32) * float(size - 1)
+    uv_pixels = np.asarray(uvs, dtype=np.float32) * float(size)
     epsilon = -1e-5
 
     for face_index, face in enumerate(faces):

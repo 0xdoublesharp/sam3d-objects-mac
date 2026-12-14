@@ -6,6 +6,7 @@ os.environ.setdefault("LIDRA_SKIP_INIT", "true")
 import numpy as np
 import pytest
 
+from sam3d_objects.experimental_retopo import normal_bake
 from sam3d_objects.experimental_retopo.normal_bake import _rasterize_uv_surface
 
 
@@ -56,3 +57,41 @@ def test_invalid_inputs(monkeypatch):
         _rasterize_uv_surface(xyz, faces, uv, normals, 64)
     monkeypatch.setenv("SAM3D_UV_BACKEND", "auto")
     _rasterize_uv_surface(xyz, faces[1:], uv, normals, 64)
+
+
+@pytest.mark.parametrize("backend", ["python", "packed"])
+@pytest.mark.parametrize("size", [64, 127, 2048])
+@pytest.mark.parametrize("edge", [1.0, 0.9])
+def test_texels_are_sampled_where_gpus_read_them(monkeypatch, backend, size, edge):
+    """Renderers read texel i at (i + 0.5) / size, so its color has to come from there."""
+    if backend == "packed":
+        pytest.importorskip("_sam3d_uv_pack")
+    monkeypatch.setenv("SAM3D_UV_BACKEND", backend)
+    # A square whose positions equal its UVs, so every texel reports where it was sampled.
+    uv = np.array([[0, 0], [edge, 0], [edge, edge], [0, edge]], np.float32)
+    positions = np.column_stack((uv, np.zeros(4, np.float32)))
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    normals = np.tile(np.array([[0, 0, 1]], np.float32), (4, 1))
+    sampled, _, ids, covered = _rasterize_uv_surface(positions, faces, uv, normals, size)
+    assert len(sampled) == len(ids) == size * size
+    rows, columns = np.divmod(covered, size)
+    centers = (np.column_stack((columns, rows)) + 0.5) / size
+    np.testing.assert_allclose(sampled[covered, :2], centers, atol=1e-5)
+    assert len(covered) == np.count_nonzero((np.arange(size) + 0.5) / size <= edge) ** 2
+
+
+@pytest.mark.parametrize("edge", [1.0, 0.9])
+def test_largest_packed_grid_stays_aligned(monkeypatch, edge):
+    """The extension has no spare row at its size limit. Only the outermost texel may shift."""
+    pytest.importorskip("_sam3d_uv_pack")
+    size = 127
+    monkeypatch.setattr(normal_bake, "PACKED_GRID_LIMIT", size)
+    monkeypatch.setenv("SAM3D_UV_BACKEND", "packed")
+    uv = np.array([[0, 0], [edge, 0], [0, edge], [edge, edge], [0.5, edge], [edge, 0.5]], np.float32)
+    positions = np.column_stack((uv, np.zeros(6, np.float32)))
+    normals = np.tile(np.array([[0, 0, 1]], np.float32), (6, 1))
+    sampled, _, _, covered = _rasterize_uv_surface(positions, np.array([[0, 1, 2], [3, 4, 5]]), uv, normals, size)
+    rows, columns = np.divmod(covered, size)
+    centers = (np.column_stack((columns, rows)) + 0.5) / size
+    error = np.abs(sampled[covered, :2] - centers).max() * size
+    assert error < (1.01 if edge == 1 else 0.01)
