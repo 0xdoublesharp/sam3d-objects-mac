@@ -22,7 +22,7 @@ The PNG defaults to the output GLB name with `.png`. Use `--png /path/to/atlas.p
 
 The texture-only tool defaults to 4096 pixels. Pass `--size 2048` for a preview.
 
-`--workers` controls the existing baker's KD-tree queries. The tool defaults to two workers; the shared baker's original default stays `-1`, all workers. BLAS and OpenMP thread limits can bound other imported libraries. The rasterizer and inpainting still allocate arrays proportional to the square of the atlas size. Supported sizes are integers from 64 through 8192. Run one rebake at a time when another generation job is active.
+`--workers` controls the baker's nearest-splat queries. The tool defaults to two workers; the shared baker's original default stays `-1`, all workers. BLAS and OpenMP thread limits can bound other imported libraries. The rasterizer and gutter fill still allocate arrays proportional to the square of the atlas size. Supported sizes are integers from 64 through 8192. Run one rebake at a time when another generation job is active.
 
 The initial scope is standard SAM GLB output with one embedded buffer, one mesh, one triangle primitive, one material, a base-color atlas using untransformed `TEXCOORD_0`, and identity node transforms. Dense floating-point positions, normals and UVs plus unsigned triangle indices are required. References and counts must be integers; offsets must be component-aligned. Vertex attributes use 4-byte alignment, and explicit vertex strides must be multiples of four from 4 through 252 bytes and wide enough for an element. Indices must be tightly packed without an explicit stride. Sparse or normalized mesh accessors, morph targets, required extensions, compressed primitives, texture transforms, external buffers and external base-color images are rejected. Skin and animation data are retained without posing or changing them; nonidentity rest node transforms remain unsupported.
 
@@ -46,6 +46,14 @@ The native path finds edge-connected faces before simplification and preserves
 the existing face order. The baker estimates work in 32-row strips and uses
 best-fit decreasing to assign strips to workers. Shared pixels retain the
 last input triangle. The atlas, gutters, normals and image resolution follow
-the existing export settings. The PNG color pass samples disjoint pixel
-ranges with one KD-tree query thread per worker. The worker count is bounded
-by the requested workers, the compute slot when present and a ceiling of 32.
+the existing export settings. The worker count is bounded by the requested
+workers, the compute slot when present and a ceiling of 32.
+
+The color pass splits pixels between workers. Each one finds the nearest splats
+with a compiled grid search, which gives the same colors as the KD-tree used by
+`SAM3D_UV_BACKEND=python`. Compiling takes about a second the first time and is
+cached after that. Without Numba the KD-tree is used instead.
+
+Pixels outside the UV charts take the color of the nearest chart pixel. Earlier
+versions blended colors there, so a rebaked atlas differs from an older one
+between the charts but not inside them.

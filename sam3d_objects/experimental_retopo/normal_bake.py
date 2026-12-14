@@ -229,6 +229,16 @@ def _rasterize_uv_surface(
     return positions, normals, face_ids, covered
 
 
+def _fill_gutters(image: np.ndarray, missing: np.ndarray) -> np.ndarray:
+    """Give every texel outside the charts the color of the nearest one inside."""
+    _, labels = cv2.distanceTransformWithLabels(
+        missing, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    covered = missing == 0
+    colors = np.zeros((int(labels.max()) + 1, 3), dtype=np.uint8)
+    colors[labels[covered]] = image[covered]
+    return colors[labels]
+
+
 def bake_gaussian_color_texture(
     vertices: np.ndarray,
     faces: np.ndarray,
@@ -274,12 +284,21 @@ def bake_gaussian_color_texture(
     colors = colors[valid]
     opacity = opacity[valid]
     normals = normals[valid]
-    tree = cKDTree(points)
     neighbors = max(4, int(_env_float("SAM3D_EXPERIMENTAL_COLOR_NEIGHBORS", 16)))
     neighbors = min(neighbors, points.shape[0])
+    reference = os.environ.get("SAM3D_UV_BACKEND") == "python"
+    compiled = None
+    if not reference:
+        try:
+            from .nearest_color import nearest_color_sampler
+        except ImportError:
+            pass  # Numba is not installed. The k-d tree gives the same colors.
+        else:
+            compiled = nearest_color_sampler(points, normals, colors, opacity, neighbors)
+    tree = cKDTree(points) if compiled is None else None
     # Give each worker its own query and color calculation. Keep aggregate
     # temporary arrays within the old 100k-neighborhood working set.
-    parallel = os.environ.get("SAM3D_UV_BACKEND") != "python" and len(covered) >= 100_000
+    parallel = not reference and len(covered) >= 100_000
     threads = _worker_count(workers) if parallel else 1
     chunk_size = min(16_384, 100_000 // threads) if threads > 1 else 100_000
     baked = np.zeros((covered.shape[0], 3), dtype=np.float32)
@@ -288,6 +307,9 @@ def bake_gaussian_color_texture(
         stop = min(covered.shape[0], start + chunk_size)
         query = positions[covered[start:stop]]
         query_normals = low_normals[covered[start:stop]]
+        if compiled is not None:
+            compiled(query, query_normals, baked[start:stop])
+            return
         distances, indices = tree.query(query, k=neighbors, workers=1 if parallel else workers)
         if neighbors == 1:
             distances = distances[:, None]
@@ -318,8 +340,7 @@ def bake_gaussian_color_texture(
     image[covered] = np.clip(baked * 255.0, 0, 255).astype(np.uint8)
     image = image.reshape(size, size, 3)
     missing = (face_ids < 0).reshape(size, size).astype(np.uint8)
-    image = cv2.inpaint(image, missing, 3, cv2.INPAINT_TELEA)
-    return np.ascontiguousarray(image[::-1])
+    return np.ascontiguousarray(_fill_gutters(image, missing)[::-1])
 
 
 def _face_tangent_frames(vertices: np.ndarray, faces: np.ndarray, uvs: np.ndarray):

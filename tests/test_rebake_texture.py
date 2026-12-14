@@ -324,6 +324,12 @@ def test_dense_accessor_keeps_legal_interleaved_float_layout():
 def test_packed_parallel_rebake_matches_complete_glb(source, tmp_path, monkeypatch):
     pytest.importorskip("_sam3d_uv_pack")
     glb, splat, *_ = source
+    # On an even grid, some texels have several equally distant splats and either choice
+    # is correct. Uneven spacing leaves one answer, so the files can be compared exactly.
+    data = PlyData.read(splat)["vertex"].data.copy()
+    for axis, offset in zip("xy", np.random.default_rng(5).normal(0, .01, (2, len(data)))):
+        data[axis] += offset
+    PlyData([PlyElement.describe(data, "vertex")]).write(splat)
     monkeypatch.setenv("COMPUTE_JOBS", "2")
     for mode in ("python", "packed"):
         monkeypatch.setenv("SAM3D_UV_BACKEND", mode)
