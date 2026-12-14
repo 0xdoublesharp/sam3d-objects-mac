@@ -1,19 +1,25 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
-from typing import Any, Callable, Dict, List, Optional, Union, Iterable
-import lightning.pytorch as pl
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, Iterable
 import torch
 from pathlib import Path
 import os
 import re
+import sys
 import zipfile
 from loguru import logger
-from lightning.pytorch.utilities.consolidate_checkpoint import (
-    _format_checkpoint,
-    _load_distributed_checkpoint,
-)
 from glob import glob
 
 from sam3d_objects.data.utils import get_child, set_child
+
+if TYPE_CHECKING:
+    import lightning.pytorch as pl
+
+
+def _is_lightning_module(model):
+    # Importing Lightning takes seconds, and no object can be one of its modules
+    # until something else has imported it.
+    lightning = sys.modules.get("lightning.pytorch")
+    return isinstance(model, getattr(lightning, "LightningModule", ()))
 
 
 def rename_checkpoint_weights_using_suffix_matching(
@@ -139,13 +145,18 @@ def load_sharded_checkpoint(path: str, device: Optional[str]):
         raise RuntimeError(
             f'loading sharded weights on device "{device}" is not available, please use the "cpu" device instead'
         )
+    from lightning.pytorch.utilities.consolidate_checkpoint import (
+        _format_checkpoint,
+        _load_distributed_checkpoint,
+    )
+
     checkpoint = _load_distributed_checkpoint(Path(path))
     checkpoint = _format_checkpoint(checkpoint)
     return checkpoint
 
 
 def load_model_from_checkpoint(
-    model: Union[pl.LightningModule, torch.nn.Module],
+    model: Union["pl.LightningModule", torch.nn.Module],
     checkpoint_path: str,
     strict: bool = True,
     device: Optional[str] = None,
@@ -175,7 +186,7 @@ def load_model_from_checkpoint(
     else:  # if neither a file nor a directory, path does not exist
         raise FileNotFoundError(checkpoint_path)
 
-    if isinstance(model, pl.LightningModule):
+    if _is_lightning_module(model):
         model.on_load_checkpoint(checkpoint)
 
     # get state dictionary
