@@ -31,7 +31,7 @@ def _signature(path):
 
 
 def _runtime(stage):
-    files = [Path(__file__)]
+    files = [Path(__file__), ENGINE / "sam3d_objects/uv_unwrap.py"]
     modules = ["numpy", "xatlas"] if stage == "uv" else ["numpy", "torch"]
     if stage != "uv":
         files = [ENGINE / "requirements-mps.lock.txt"]

@@ -9,7 +9,6 @@ from PIL import Image
 from tqdm import tqdm
 import trimesh
 import trimesh.visual
-import xatlas
 import pyvista as pv
 from pymeshfix import _meshfix
 import igraph
@@ -1130,7 +1129,8 @@ def parametrize_mesh(vertices: np.array, faces: np.array, return_mapping: bool =
     """
 
     from sam3d_objects.stage_cache import uv_layout
-    vmapping, indices, uvs = uv_layout(vertices, faces, xatlas.parametrize)
+    from sam3d_objects.uv_unwrap import unwrap
+    vmapping, indices, uvs = uv_layout(vertices, faces, unwrap)
 
     vertices = vertices[vmapping]
     faces = indices

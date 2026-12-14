@@ -124,6 +124,20 @@ def test_uv_reuse_requires_exact_geometry_and_valid_mapping():
     assert len(calls) == 4
 
 
+def test_changed_unwrap_method_does_not_reuse_old_layouts(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "_runtime", runtime)
+    monkeypatch.setattr(cache, "ENGINE", tmp_path)
+    method = tmp_path / "sam3d_objects" / "uv_unwrap.py"
+    method.parent.mkdir()
+    method.write_text("one piece")
+    vertices, faces = np.eye(3, dtype=np.float32), np.array([[0, 1, 2]], dtype=np.uint32)
+    first = cache.key("uv", None, vertices, faces)
+    assert first is not None
+    assert first == cache.key("uv", None, vertices, faces)
+    method.write_text("several pieces")
+    assert first != cache.key("uv", None, vertices, faces)
+
+
 def test_detailed_hit_revalidates_and_changes_to_repair_or_texture_miss(tmp_path, monkeypatch):
     import ply2glb
     import trimesh
