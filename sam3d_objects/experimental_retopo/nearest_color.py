@@ -114,6 +114,9 @@ def nearest_color_sampler(points, normals, colors, opacity, neighbors):
     normals, colors, opacity = normals[order], colors[order], opacity[order]
 
     def sample(query, query_normals, out):
+        # The search never finds a neighbor for such a texel. The k-d tree rejects it too.
+        if not np.isfinite(query).all():
+            raise ValueError("Texel positions must be finite")
         _blend(query, query_normals, points, normals, colors, opacity,
                starts, origin, cell, shape, neighbors, out)
 

@@ -92,6 +92,14 @@ def test_compiled_bake_does_not_build_a_tree(monkeypatch):
     assert bake(monkeypatch, 'auto', scene()).std() > 10
 
 
+@pytest.mark.parametrize('backend', ['auto', 'python'])
+def test_nonfinite_positions_are_rejected(monkeypatch, backend):
+    args = scene()
+    args[0][1, 0] = np.nan
+    with pytest.raises(ValueError, match='finite'):
+        bake(monkeypatch, backend, args)
+
+
 def test_bake_works_without_numba(monkeypatch):
     args = scene()
     expected = bake(monkeypatch, 'python', args)
