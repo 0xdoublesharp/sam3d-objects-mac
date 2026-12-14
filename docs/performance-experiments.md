@@ -35,21 +35,45 @@ only. Every query, attention operation and output projection runs afresh,
 including single-token conditioning and non-finite queries. These changes do not change sampler seeds, steps or generation
 profiles.
 
-## Fused attention on Apple GPUs (opt-in)
+## Fused attention on Apple GPUs
 
-`SAM3D_MPS_FUSED_ATTN=1` runs attention as one GPU kernel instead of a loop of
-128-query chunks. The kernel comes from Apple's MLX under the MIT license and is
-compiled by PyTorch. It applies to half-precision tensors with 64-wide heads, which
-covers the diffusion models and the splat decoder. Anything else keeps the loop.
+PyTorch compiles a Metal attention kernel adapted from Apple's MLX under the
+MIT license. The kernel handles half-precision MPS inference with 64-wide heads,
+matching batch and head counts, and matching key and value shapes. Other inputs
+keep the existing implementation. If compilation fails, the engine logs a
+warning once and uses the chunked loop for the rest of the process.
 
-In prototype runs on an M2 Max, shape sampling took about a third as long and detail
-sampling about half. The kernel rounds differently from the loop. A fixed seed then
-gives nearly the same voxels, but the few that differ can change fine detail the way
-a new seed does. One test crab had a small hole that the saved crab lacks, and its
-cause is not known. The kernel stays off until it has been compared with the loop on
-more objects through the full pipeline.
+Set `SAM3D_MPS_FUSED_ATTN=0` to use the loop when reproducing an older seed.
+The generation cache accounts for both the setting and the Metal source.
+Rounding can change which voxels survive shape sampling and which random
+values reach them during detail sampling. A seed that previously gave a good
+model can produce different features or fail the strict export checks.
 
-The setting is part of the generation cache key.
+On an M2 Max, generating a detailed GLB was 2.43× faster on one image at
+10 steps per stage. This includes CPU export improvements and averages
+two uncached runs per version. Across 14 fresh seeds on two other images,
+each attention method passed 7 strict exports. Five seeds passed with both,
+two only with the kernel and two only with the loop. A gap in one sample's
+lip also appeared with full-precision attention. Holding both voxels and
+detail noise fixed produced an intact lip with all three methods.
+
+## Interrupted GPU work
+
+If the generation log contains `command buffer exited with error status`,
+discard that run and repeat with `SAM3D_STAGE_CACHE=0`. An interrupted Metal
+operation can leave finite, incorrect values that pass the usual checks.
+
+Sparse tensor layout now counts rows on the CPU. Thousands of voxels can
+update a single counter, which stalled the GPU in earlier runs. The change
+removes that source of interruptions. Keep mesh decoding on the CPU on
+Apple Silicon.
+
+## UV layouts for detailed meshes
+
+Above 40,000 triangles, the exporter charts sections in parallel and packs
+them in one atlas. Rebuilding a detailed mesh can change UVs and split
+vertices differently. Keep the original GLB with its textures and rig.
+Rebake or rebind against the new mesh before using it as a replacement.
 
 ## Distilled shape sampling (opt-in)
 

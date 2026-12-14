@@ -77,6 +77,7 @@ def test_installed_weight_change_and_random_seed_behavior(tmp_path, monkeypatch)
 
 
 def test_generation_key_covers_the_attention_kernel(tmp_path, monkeypatch):
+    monkeypatch.delenv("SAM3D_MPS_FUSED_ATTN", raising=False)
     monkeypatch.setattr(cache, "_runtime", runtime)
     monkeypatch.setattr(cache, "CHECKPOINTS", tmp_path / "checkpoints")
     monkeypatch.setattr(cache, "ENGINE", tmp_path)
@@ -90,7 +91,7 @@ def test_generation_key_covers_the_attention_kernel(tmp_path, monkeypatch):
     first = key()
     assert first is not None and first == key()
     with monkeypatch.context() as scope:
-        scope.setenv("SAM3D_MPS_FUSED_ATTN", "1")
+        scope.setenv("SAM3D_MPS_FUSED_ATTN", "0")
         assert first != key()
     kernel.write_text("second kernel")
     assert first != key()

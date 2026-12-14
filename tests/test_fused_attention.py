@@ -1,4 +1,4 @@
-"""SAM3D_MPS_FUSED_ATTN=1 swaps the chunked attention loop for one GPU kernel. It is off by default."""
+"""Attention runs as one GPU kernel on Apple hardware. SAM3D_MPS_FUSED_ATTN=0 goes back to the chunked loop."""
 import os
 os.environ.setdefault('SPARSE_BACKEND', 'native')
 os.environ.setdefault('LIDRA_SKIP_INIT', 'true')
@@ -6,7 +6,7 @@ os.environ.setdefault('LIDRA_SKIP_INIT', 'true')
 import pytest
 import torch
 
-from sam3d_objects.model.backbone.tdfy_dit.modules.attention import full_attn
+from sam3d_objects.model.backbone.tdfy_dit.modules.attention import full_attn, fused_attention as fused
 from sam3d_objects.model.backbone.tdfy_dit.modules.sparse.attention.masked_sdpa import masked_sdpa
 
 needs_gpu = pytest.mark.skipif(not torch.backends.mps.is_available(), reason='Requires MPS')
@@ -61,11 +61,54 @@ def test_sparse_windows_use_the_fused_kernel(monkeypatch):
 
 
 @needs_gpu
-def test_chunked_loop_stays_the_default(monkeypatch):
-    monkeypatch.delenv('SAM3D_MPS_FUSED_ATTN', raising=False)
+def test_the_kernel_is_the_default_and_zero_goes_back_to_the_loop(monkeypatch):
+    inputs = tensors(1, 8, 8, 2)
     forbid_loop(monkeypatch)
+    monkeypatch.delenv('SAM3D_MPS_FUSED_ATTN', raising=False)
+    full_attn.scaled_dot_product_attention(*inputs)
+    monkeypatch.setenv('SAM3D_MPS_FUSED_ATTN', '0')
     with pytest.raises(AssertionError, match='loop ran'):
-        full_attn.scaled_dot_product_attention(*tensors(1, 8, 8, 2))
+        full_attn.scaled_dot_product_attention(*inputs)
+
+
+@needs_gpu
+def test_broadcast_heads_use_the_loop(monkeypatch):
+    q, k, v = tensors(1, 9, 11, 3)
+    k, v = k[:, :, :1], v[:, :, :1]
+    monkeypatch.setenv('SAM3D_MPS_FUSED_ATTN', '1')
+    monkeypatch.setattr(fused, '_kernel', lambda: pytest.fail('kernel assumes equal head counts'))
+    actual = full_attn.scaled_dot_product_attention(q, k, v)
+    torch.testing.assert_close(actual.cpu().double(), exact(q, k, v), rtol=0, atol=3e-3)
+
+
+@needs_gpu
+def test_unequal_key_and_value_lengths_skip_the_kernel(monkeypatch):
+    q, k, v = (x.transpose(1, 2) for x in tensors(1, 9, 11, 3))
+    monkeypatch.setenv('SAM3D_MPS_FUSED_ATTN', '1')
+    monkeypatch.setattr(fused, '_kernel', lambda: pytest.fail('kernel shares key and value lengths'))
+    assert fused.fused_attention(q, k, v[:, :, :-1]) is None
+
+
+@needs_gpu
+def test_a_kernel_that_cannot_be_compiled_falls_back_to_the_loop(monkeypatch):
+    inputs = tensors(1, 300, 200, 2)
+    monkeypatch.setenv('SAM3D_MPS_FUSED_ATTN', '0')
+    expected = full_attn.scaled_dot_product_attention(*inputs)
+    monkeypatch.delenv('SAM3D_MPS_FUSED_ATTN')
+    attempts = []
+
+    def unsupported(source):
+        attempts.append(source)
+        raise SyntaxError('unsupported Metal version')
+    monkeypatch.setattr(torch.mps, 'compile_shader', unsupported)
+    fused._kernel.cache_clear()
+    try:
+        for _ in range(2):
+            actual = full_attn.scaled_dot_product_attention(*inputs)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        assert len(attempts) == 1
+    finally:
+        fused._kernel.cache_clear()
 
 
 @pytest.mark.parametrize('case', ['float32', 'other_width', 'cpu', 'training'])

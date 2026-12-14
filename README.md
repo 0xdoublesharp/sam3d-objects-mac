@@ -316,16 +316,9 @@ sparse-structure model before Stage 2, the SLAT model before decoding. This
 lowers the peak enough to run on smaller Macs; still use **Low (10 steps)** on
 24 GB and close other apps first.
 
-**Large-object mesh decode fallback.** If a generated object has a very large
-`slat.pt`, the fp32 mesh decoder may still exceed MPS memory. GLB conversion now
-automatically decodes large SLATs on CPU, frees the decoder, then loads gaussian
-splats back on MPS for texture baking. This is slower but avoids the macOS
-`killed` failure during `DECODING MESH`. Override with:
-
-```bash
-SAM3D_MESH_DECODE_DEVICE=mps ./run.sh game outputs/<name> 1600
-SAM3D_CPU_DECODE_VOXELS=50000 ./run.sh game outputs/<name> 1600
-```
+**Mesh decoding on Apple Silicon.** Keep the default CPU mesh decoder. Large
+mesh decodes on MPS have caused system crashes. Image generation still uses
+the GPU. To keep the entire export on the CPU, set `SAM3D_EXPORT_DEVICE=cpu`.
 
 ---
 
