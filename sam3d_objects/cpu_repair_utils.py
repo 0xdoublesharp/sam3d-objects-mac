@@ -58,3 +58,36 @@ def sample_shell(scene, pitch, origin, shape, distance, vertices=None, faces=Non
         if progress and (i%24==0 or i+1==len(axes[0])):
             progress(f'Detail field {i+1}/{len(axes[0])}')
     return shell
+
+
+def self_intersecting_pairs(vertices, faces, box_size=1500):
+    """Open3D's self-intersection test without comparing every pair of triangles.
+
+    Open3D only reports triangles whose bounding boxes overlap. A split keeps each
+    triangle on every side its bounds touch, so two overlapping triangles always end
+    up together in some final box. Open3D compares them there with the same
+    coordinates in the same order, which makes the result identical.
+    """
+    import open3d as o3d
+    vertices = np.asarray(vertices, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64)
+    triangles = vertices[faces]
+    low, high = triangles.min(axis=1), triangles.max(axis=1)
+    boxes, pairs = [np.arange(len(faces))], []
+    while boxes:
+        ids = boxes.pop()
+        if len(ids) > box_size:
+            centers = (low[ids]+high[ids])*.5
+            axis = int(np.ptp(centers, axis=0).argmax())
+            middle = np.median(centers[:,axis])
+            left, right = ids[low[ids,axis] <= middle], ids[high[ids,axis] >= middle]
+            # Large triangles land on both sides. Split only while it saves comparisons.
+            if len(left)**2+len(right)**2 < .75*len(ids)**2:
+                boxes += [left, right]
+                continue
+        used, local = np.unique(faces[ids], return_inverse=True)
+        mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(vertices[used]),
+                                         o3d.utility.Vector3iVector(local.reshape(-1,3).astype(np.int32)))
+        pairs.append(ids[np.asarray(mesh.get_self_intersecting_triangles(), dtype=np.int64).reshape(-1,2)])
+    # A pair can share several boxes.
+    return np.unique(np.concatenate(pairs), axis=0)

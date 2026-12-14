@@ -214,3 +214,61 @@ def test_banded_repair_queries_only_conservative_triangle_neighborhood():
     expected=sample_shell(scene,.05,origin,shape,_distance)
     assert np.array_equal(actual,expected)
     assert sum(count)<np.prod(shape)/10
+
+
+def _intersection_case(name):
+    rng=np.random.default_rng(4)
+    ball=trimesh.creation.icosphere(subdivisions=3)
+    if name=='clean':
+        return ball.vertices,ball.faces
+    if name=='overlapping_closed_surfaces':
+        second=ball.copy();second.apply_translation([.7,.3,.2])
+        both=trimesh.util.concatenate([ball,second])
+        return both.vertices,both.faces
+    if name=='crumpled':
+        return ball.vertices+rng.normal(0,.09,ball.vertices.shape),ball.faces
+    if name=='edges_exactly_on_split_planes':
+        # Two coordinate planes of a regular grid. Every bound is a multiple of 1/8.
+        step=np.arange(-8,9)/8.
+        grid=np.array([[x,y,0] for x in step for y in step])
+        cell=np.array([[r*17+c,r*17+c+1,r*17+c+17,r*17+c+1,r*17+c+18,r*17+c+17] for r in range(16) for c in range(16)]).reshape(-1,3)
+        return np.vstack([grid,grid[:,[2,0,1]]+[1/16.,0,0]]),np.vstack([cell,cell+len(grid)])
+    if name=='slivers_spanning_the_mesh':
+        slivers=np.array([[-2,-.01,0],[2,0,0],[2,.01,.01],[0,-2,.01],[.01,2,0],[0,2,.02]])
+        return np.vstack([ball.vertices,slivers]),np.vstack([ball.faces,np.arange(6).reshape(2,3)+len(ball.vertices)])
+    if name=='triangle_soup':
+        return rng.random((900,3)),np.arange(900).reshape(-1,3)
+    raise AssertionError(name)
+
+
+@pytest.mark.parametrize('case',['clean','overlapping_closed_surfaces','crumpled','edges_exactly_on_split_planes',
+                                 'slivers_spanning_the_mesh','triangle_soup'])
+@pytest.mark.parametrize('box_size',[16,200,10**6])
+def test_boxed_intersection_test_finds_exactly_the_open3d_pairs(case,box_size):
+    import open3d as o3d
+    from sam3d_objects.cpu_repair_utils import self_intersecting_pairs
+    vertices,faces=_intersection_case(case)
+    whole=o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(vertices),o3d.utility.Vector3iVector(faces))
+    expected=sorted(map(tuple,np.asarray(whole.get_self_intersecting_triangles()).reshape(-1,2).tolist()))
+    assert bool(expected)==(case!='clean')
+    actual=self_intersecting_pairs(vertices,faces,box_size=box_size)
+    assert list(map(tuple,actual.tolist()))==expected
+
+
+def test_geometry_report_does_not_compare_every_pair_of_triangles(monkeypatch):
+    import open3d as o3d
+    from sam3d_objects.surface_repair import geometry_report
+    compared=[]
+    original=o3d.geometry.TriangleMesh.get_self_intersecting_triangles
+    def counted(mesh):
+        compared.append(len(mesh.triangles)**2)
+        return original(mesh)
+    monkeypatch.setattr(o3d.geometry.TriangleMesh,'get_self_intersecting_triangles',counted)
+    mesh=trimesh.creation.icosphere(subdivisions=5)
+    assert geometry_report(mesh.vertices,mesh.faces)['strict_watertight']
+    assert 0<sum(compared)<len(mesh.faces)**2/10
+    # Triangles that all overlap cannot be separated. That must not cost extra comparisons.
+    compared.clear()
+    soup=np.random.default_rng(1).random((6000,3))
+    geometry_report(soup,np.arange(6000).reshape(-1,3))
+    assert 0<sum(compared)<=2000**2

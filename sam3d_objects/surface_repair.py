@@ -4,7 +4,7 @@ Healthy meshes bypass remeshing. Defective meshes are rebuilt from a fine
 unsigned-distance shell, with small gaps closed before exterior flood fill.
 Every candidate is checked against the source before it may be exported.
 """
-from .cpu_repair_utils import spherical_closing, sample_shell
+from .cpu_repair_utils import spherical_closing, sample_shell, self_intersecting_pairs
 from dataclasses import dataclass
 import time
 import numpy as np
@@ -59,7 +59,7 @@ def geometry_report(vertices, faces):
     edge_closed = geometry.is_edge_manifold(allow_boundary_edges=False)
     vertex_manifold = geometry.is_vertex_manifold()
     orientable = geometry.is_orientable()
-    intersections = geometry.get_self_intersecting_triangles()
+    intersections = self_intersecting_pairs(mesh.vertices, mesh.faces)
     return dict(edge_closed=bool(edge_closed), vertex_manifold=bool(vertex_manifold),
                 orientable=bool(orientable), self_intersection_pairs=len(intersections),
                 strict_watertight=bool(edge_closed and vertex_manifold and not len(intersections)))
