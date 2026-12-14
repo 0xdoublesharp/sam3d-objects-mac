@@ -321,3 +321,47 @@ def test_shared_neighbor_maps_handle_device_and_scale_transitions(device):
                 assert actual.device == x.device
                 assert actual._scale == source._scale
                 assert actual._spatial_cache is shared
+
+
+@pytest.mark.parametrize('case', ['compact', 'duplicates', 'scattered', 'negative', 'single', 'empty'])
+@pytest.mark.parametrize('kernel', [(3, 3, 3), (1, 1, 1), (5, 2, 1)])
+def test_neighbor_rows_match_coordinate_dictionary(case, kernel):
+    import itertools
+    import numpy as np
+    from sam3d_objects.model.backbone.tdfy_dit.modules.sparse.conv import conv_native
+    rng = np.random.default_rng(7)
+    coords = np.column_stack([rng.integers(0, 2, 400), rng.integers(0, 9, (400, 3))]).astype(np.int64)
+    if case == 'compact':
+        coords = rng.permutation(np.unique(coords, axis=0))
+    if case == 'scattered':
+        # A dense grid over these bounds would need far more memory than exists.
+        coords[:, 1:] *= 1 << 18
+        coords[1::2] = coords[::2] + [0, 0, 1, 0]
+    if case == 'negative':
+        coords[:, 1:] -= 5
+    if case == 'single':
+        coords = coords[:1]
+    if case == 'empty':
+        coords = coords[:0]
+    rows = {tuple(row): i for i, row in enumerate(coords.tolist())}
+    offsets = [tuple(k - size // 2 for k, size in zip(position, kernel))
+               for position in itertools.product(*(range(size) for size in kernel))]
+    actual = conv_native._neighbor_rows(coords, offsets)
+    assert len(actual) == len(offsets)
+    for found, (dz, dy, dx) in zip(actual, offsets):
+        assert found.tolist() == [rows.get((b, z + dz, y + dy, x + dx), -1) for b, z, y, x in coords.tolist()]
+
+
+def test_compact_voxels_do_not_need_a_search_per_kernel_position(monkeypatch):
+    import numpy as np
+    coords = torch.tensor([[0, z, y, x] for z in range(6) for y in range(6) for x in range(6) if (x + y + z) % 3])
+    feats, weight = torch.randn(len(coords), 2), torch.randn(3, 3, 3, 2, 3)
+    expected = _subm_forward(feats, coords + torch.tensor([0, 1, 2, 3]), weight, None)
+    searched = []
+    original = np.searchsorted
+    def counted(keys, queries, **kwargs):
+        searched.append(len(queries))
+        return original(keys, queries, **kwargs)
+    monkeypatch.setattr(np, 'searchsorted', counted)
+    torch.testing.assert_close(_subm_forward(feats, coords, weight, None), expected, rtol=0, atol=0)
+    assert not searched

@@ -5,10 +5,12 @@
 # Weight layout mirrors spconv: [K, K, K, in_channels, out_channels]
 # Coordinate layout: [N, 4] — (batch, z, y, x)
 #
-# Coordinate indexing uses sparse NumPy keys and keeps kernel accumulation
-# order identical to the native reference implementation.
+# Coordinate indexing uses sparse NumPy keys, plus a dense index for compact
+# submanifold neighborhoods, and keeps kernel accumulation order identical to
+# the native reference implementation.
 
 from __future__ import annotations
+import math
 import torch
 import torch.nn as nn
 import numpy as np
@@ -141,6 +143,28 @@ def _expanded_coordinate_pairs(
     return output_coords, pairs
 
 
+def _neighbor_rows(coords: np.ndarray, offsets) -> list:
+    """Row of every voxel's neighbor at each offset, or -1 where there is none."""
+    coords = np.asarray(coords, dtype=np.int64)
+    lookup = _CoordinateLookup(coords)
+    if lookup.bounds is not None:
+        lower, _, extents = lookup.bounds
+        # An empty margin keeps every neighbor inside the grid.
+        margin = np.abs(np.asarray(offsets)).max(axis=0)
+        size = [extents[0]] + [extent + 2 * int(m) for extent, m in zip(extents[1:], margin)]
+        # A dense index is far faster than searching. Use it while its size stays
+        # proportional to the voxel count; widely scattered voxels are searched for.
+        if math.prod(size) <= 256 * len(coords):
+            b, z, y, x = (coords - lower + [0, *margin]).T
+            flat = ((b * size[1] + z) * size[2] + y) * size[3] + x
+            grid = np.full(math.prod(size), -1, dtype=np.int32)
+            # Equal keys keep their input order, so each run ends with the last duplicate.
+            last = lookup.order[np.append(lookup.keys[1:] != lookup.keys[:-1], True)]
+            grid[flat[last]] = last
+            return [grid[flat + (dz * size[2] + dy) * size[3] + dx] for dz, dy, dx in offsets]
+    return [lookup.lookup(coords + [0, *offset]) for offset in offsets]
+
+
 def _subm_forward(
     feats: torch.Tensor,
     indices: torch.Tensor,
@@ -151,41 +175,43 @@ def _subm_forward(
     """Submanifold convolution with a bounded, per-module neighbor-map cache."""
     Kz, Ky, Kx, Cin, Cout = weight.shape
     kernel_shape = (Kz, Ky, Kx)
+    on_cpu = feats.device.type == "cpu"
     cpu_idx = indices.cpu().numpy()
     entry = neighbor_cache.get("entry") if neighbor_cache is not None else None
     # Compare values, not tensor identity: diffusion reconstructs identical
     # coordinate tensors every step. Snapshotting also detects in-place edits.
     if (entry is not None and entry[0] == kernel_shape and entry[1] == feats.device
             and np.array_equal(entry[2], cpu_idx)):
-        pairs = entry[3]
+        neighbors = entry[3]
     else:
-        lookup = _CoordinateLookup(cpu_idx)
-        pairs = []
-        for kz in range(Kz):
-            for ky in range(Ky):
-                for kx in range(Kx):
-                    shifted = cpu_idx.copy()
-                    shifted[:, 1:] += (kz - Kz // 2, ky - Ky // 2, kx - Kx // 2)
-                    neighbors = lookup.lookup(shifted)
-                    src_idx = np.flatnonzero(neighbors >= 0)
-                    pairs.append((
-                        torch.tensor(src_idx, dtype=torch.long, device=feats.device),
-                        torch.tensor(neighbors[src_idx], dtype=torch.long, device=feats.device),
-                    ))
+        neighbors = []
+        for rows in _neighbor_rows(cpu_idx, [(kz - Kz // 2, ky - Ky // 2, kx - Kx // 2)
+                                             for kz in range(Kz) for ky in range(Ky) for kx in range(Kx)]):
+            if on_cpu:
+                rows[rows < 0] = len(rows)
+                neighbors.append(torch.from_numpy(rows))
+            else:
+                src_idx = np.flatnonzero(rows >= 0)
+                neighbors.append((
+                    torch.tensor(src_idx, dtype=torch.long, device=feats.device),
+                    torch.tensor(rows[src_idx], dtype=torch.long, device=feats.device),
+                ))
         if neighbor_cache is not None:
             # One atomic replacement; concurrent callers retain their local entry.
-            neighbor_cache["entry"] = (kernel_shape, feats.device, cpu_idx.copy(), pairs)
+            neighbor_cache["entry"] = (kernel_shape, feats.device, cpu_idx.copy(), neighbors)
 
     out = torch.zeros(feats.shape[0], Cout, dtype=feats.dtype, device=feats.device)
-    pair_index = 0
-    for kz in range(Kz):
-        for ky in range(Ky):
-            for kx in range(Kx):
-                src_t, nb_t = pairs[pair_index]
-                pair_index += 1
-                if src_t.numel():
-                    contrib = (feats[nb_t] @ weight[kz, ky, kx]).to(out.dtype)
-                    out.index_add_(0, src_t, contrib)
+    kernels = weight.reshape(-1, Cin, Cout)
+    if on_cpu:
+        # Missing neighbors read an extra zero row. Adding whole arrays runs on every
+        # CPU thread, unlike index_add_, and gives the same sums in the same order.
+        padded = torch.cat([feats, feats.new_zeros(1, Cin)])
+        for rows, kernel in zip(neighbors, kernels):
+            out += (padded.index_select(0, rows) @ kernel).to(out.dtype)
+    else:
+        for (src_t, nb_t), kernel in zip(neighbors, kernels):
+            if src_t.numel():
+                out.index_add_(0, src_t, (feats[nb_t] @ kernel).to(out.dtype))
     if bias is not None:
         out = out + bias
     return out
