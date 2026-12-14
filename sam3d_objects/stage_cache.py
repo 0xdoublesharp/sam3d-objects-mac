@@ -36,6 +36,7 @@ def _runtime(stage):
     if stage != "uv":
         files = [ENGINE / "requirements-mps.lock.txt"]
         files += sorted((ENGINE / "sam3d_objects").rglob("*.py"))
+        files += sorted((ENGINE / "sam3d_objects").rglob("*.metal"))
         if stage == "generation":
             files += [ENGINE / "cli.py", ENGINE / "notebook/inference.py"]
             files += sorted(CHECKPOINTS.glob("*.*"))

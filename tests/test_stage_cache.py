@@ -76,6 +76,26 @@ def test_installed_weight_change_and_random_seed_behavior(tmp_path, monkeypatch)
     assert first != cache.generation_key(views, masks, 9, 10)
 
 
+def test_generation_key_covers_the_attention_kernel(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "_runtime", runtime)
+    monkeypatch.setattr(cache, "CHECKPOINTS", tmp_path / "checkpoints")
+    monkeypatch.setattr(cache, "ENGINE", tmp_path)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setenv("TORCH_HOME", str(tmp_path))
+    kernel = tmp_path / "sam3d_objects" / "kernel.metal"
+    kernel.parent.mkdir()
+    kernel.write_text("first")
+    views, masks = [{"rgb": np.zeros((2, 2, 3), np.uint8)}], [np.ones((2, 2), bool)]
+    key = lambda: cache.generation_key(views, masks, 9, 10)
+    first = key()
+    assert first is not None and first == key()
+    with monkeypatch.context() as scope:
+        scope.setenv("SAM3D_MPS_FUSED_ATTN", "1")
+        assert first != key()
+    kernel.write_text("second kernel")
+    assert first != key()
+
+
 def test_damaged_disabled_or_mismatched_cache_is_a_miss(monkeypatch):
     key = cache.key("decoded", [])
     cache.store(key, field=np.arange(3))

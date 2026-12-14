@@ -17,7 +17,7 @@ dynamic = ["dependencies", "optional-dependencies"]
 
 [tool.hatch.build]
 ignore-vcs = true
-include = ["**/*.py"]
+include = ["**/*.py", "**/*.metal"]
 exclude = ["conftest.py", "*_test.py"]
 packages = ["sam3d_objects"]
 

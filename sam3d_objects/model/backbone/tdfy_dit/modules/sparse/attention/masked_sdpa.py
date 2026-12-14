@@ -3,6 +3,7 @@ import math
 import os
 import torch
 import torch.nn.functional as F
+from ...attention.fused_attention import fused_attention
 
 
 def block_diag_attn_mask(q_seqlens, kv_seqlens, device=None, dtype=torch.float32):
@@ -43,6 +44,9 @@ def mps_chunk_size():
 
 def chunked_sdpa_bhlc(q, k, v, chunk_size=None):
     """Scaled dot-product attention for [B, H, L, C] tensors without MPS SDPA."""
+    fused = fused_attention(q, k, v)
+    if fused is not None:
+        return fused
     chunk_size = mps_chunk_size() if chunk_size is None else chunk_size
     scale_factor = 1 / math.sqrt(q.size(-1))
     out_dtype = v.dtype

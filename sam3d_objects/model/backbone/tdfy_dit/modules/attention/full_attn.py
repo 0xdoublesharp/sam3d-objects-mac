@@ -4,6 +4,7 @@ import os
 import torch
 import math
 from . import DEBUG, BACKEND
+from .fused_attention import fused_attention
 
 if BACKEND == "xformers":
     import xformers.ops as xops
@@ -53,6 +54,9 @@ def _mps_should_chunk(q):
 
 def _chunked_sdpa_bhlc(q, k, v, chunk_size=None):
     """Scaled dot-product attention for [B, H, L, C] tensors without MPS SDPA."""
+    fused = fused_attention(q, k, v)
+    if fused is not None:
+        return fused
     chunk_size = _mps_chunk_size() if chunk_size is None else chunk_size
     scale_factor = 1 / math.sqrt(q.size(-1))
     out_dtype = v.dtype

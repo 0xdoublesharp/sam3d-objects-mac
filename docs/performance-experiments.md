@@ -35,6 +35,22 @@ only. Every query, attention operation and output projection runs afresh,
 including single-token conditioning and non-finite queries. These changes do not change sampler seeds, steps or generation
 profiles.
 
+## Fused attention on Apple GPUs (opt-in)
+
+`SAM3D_MPS_FUSED_ATTN=1` runs attention as one GPU kernel instead of a loop of
+128-query chunks. The kernel comes from Apple's MLX under the MIT license and is
+compiled by PyTorch. It applies to half-precision tensors with 64-wide heads, which
+covers the diffusion models and the splat decoder. Anything else keeps the loop.
+
+In prototype runs on an M2 Max, shape sampling took about a third as long and detail
+sampling about half. The kernel rounds differently from the loop. A fixed seed then
+gives nearly the same voxels, but the few that differ can change fine detail the way
+a new seed does. One test crab had a small hole that the saved crab lacks, and its
+cause is not known. The kernel stays off until it has been compared with the loop on
+more objects through the full pipeline.
+
+The setting is part of the generation cache key.
+
 ## Folder overlap
 
 The full `./run.sh` folder flow automatically overlaps one fresh generator and
