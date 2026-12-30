@@ -17,10 +17,11 @@ New finished exports use 4K textures; previews can use 2K. See
 [texture rebaking](docs/texture-rebake.md) for saved models and
 [delivery copies](docs/delivery-copies.md) for smaller files with the same content.
 
-`feature/mps-performance` holds generic SAM generation, repair, export, and
-performance improvements. Custom viewers, rigging workflows, third-party model
+`doublesharp` brings together the SAM generation, repair, and export
+[performance improvements](docs/performance-experiments.md).
+Custom viewers, rigging workflows, third-party model
 adapters, and project-specific experiments belong on
-[`feature/model-workflows`](https://github.com/doublesharp/sam3d-objects-mac/tree/feature/model-workflows)
+[`feature/model-workflows`](https://github.com/0xdoublesharp/sam3d-objects-mac/tree/feature/model-workflows)
 or in their consuming project's repository.
 
 > ⚠️ This is an unofficial community port. The model, weights and the

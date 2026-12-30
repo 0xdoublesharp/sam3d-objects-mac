@@ -91,12 +91,34 @@ def masked_chunked_sdpa(q, k, v, q_seqlen, kv_seqlen):
     return torch.cat(out_chunks, dim=0)
 
 
+def segmented_sdpa(q, k, v, q_seqlen, kv_seqlen):
+    """Compute independent windows without a quadratic global attention mask."""
+    q_start = kv_start = 0
+    out = []
+    for q_len, kv_len in zip(q_seqlen, kv_seqlen):
+        q_end, kv_end = q_start + q_len, kv_start + kv_len
+        window = F.scaled_dot_product_attention(
+            q[:, q_start:q_end].transpose(1, 2),
+            k[:, kv_start:kv_end].transpose(1, 2),
+            v[:, kv_start:kv_end].transpose(1, 2),
+            dropout_p=0.0,
+            is_causal=False,
+        )
+        out.append(window.transpose(1, 2)[0])
+        q_start, kv_start = q_end, kv_end
+    if not out:
+        return v[0, :0] + (q.sum() + k.sum()) * 0
+    return torch.cat(out, dim=0)
+
+
 def masked_sdpa(q, k, v, q_seqlen, kv_seqlen):
     """
     Mimic xFormers' memory_efficient_attention using PyTorch 2.0 scaled_dot_product_attention.
     """
     if mps_should_chunk(q):
         return masked_chunked_sdpa(q, k, v, q_seqlen, kv_seqlen)
+    if q.device.type == "cpu" and os.environ.get("SAM3D_CPU_WINDOW_ATTENTION") == "segmented":
+        return segmented_sdpa(q, k, v, q_seqlen, kv_seqlen)
 
     # Build the block-diagonal additive mask
     # shape: [sum_q_len, sum_kv_len] with 0 where allowed, -inf where masked

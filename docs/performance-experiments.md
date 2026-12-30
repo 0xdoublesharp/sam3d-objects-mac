@@ -136,7 +136,14 @@ On Apple Silicon with the pinned PyTorch 2.12.0 runtime, the mesh export CLI
 uses blocked CPU attention for eligible float32 inference windows. It skips
 fully masked key ranges while preserving the 512-key reduction boundaries.
 Set `SAM3D_CPU_WINDOW_ATTENTION=legacy` to use the original dense mask. Other
-runtimes default to the original path. Full MPS mesh
+runtimes default to the original path.
+
+Set `SAM3D_CPU_WINDOW_ATTENTION=segmented` to compute each CPU window
+independently and avoid allocating the full attention mask. This option can
+reduce memory use and decode time. Rounding differences can change triangle
+diagonals in the decoded mesh, so leave it off when reproducing an export.
+
+Full MPS mesh
 upsampling is not enabled by these changes. MPS generation chunk sizing remains
 configurable and model residency is not introduced.
 
